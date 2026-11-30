@@ -22,7 +22,8 @@ Test-case IDs used in test names and comments (A1, P7, U3...) are in `docs/test-
 
 ## Releasing (only when asked)
 
-Bump `pyproject.toml` version, push `main`, then push tag `v<version>`:
+Pushing `main` releases nothing; when pushing app changes without a bump, say so.
+Bump `pyproject.toml` version (commit message ends `, v<version>`), push `main`, then push tag `v<version>`:
 `publish.yml` publishes to PyPI and attaches the Windows zip.
 Add notes with `gh release edit`.
 
