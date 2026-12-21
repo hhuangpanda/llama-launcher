@@ -11,6 +11,7 @@ from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
 from llama_launcher import catalog, launch, paths, startup
 from llama_launcher.config import Config, ConfigError, ModelEntry, Profile, Settings
+from llama_launcher.engines import get_engine
 from llama_launcher.launch import LaunchSpec, ProfileKey
 from llama_launcher.runtimes import Runtime, RuntimeInfo, RuntimeProbe
 from llama_launcher.server import ServerManager, State, Status
@@ -48,7 +49,7 @@ class Controller(QObject):
         self.probe = RuntimeProbe()
         self.info_cache = catalog.InfoCache(paths.gguf_cache_file())
         self.entries: list[catalog.FileEntry] = []
-        self.runtime_factory = runtime_factory or (lambda e: Runtime(e.name, e.path))
+        self.runtime_factory = runtime_factory or (lambda e: Runtime(e.name, e.path, engine=e.engine))
         self.manager = manager or ServerManager(paths.logs_dir(), paths.server_cwd())
         self.manager.on_change = self.status_changed.emit
         self.startup_key = startup.RUN_KEY
@@ -143,6 +144,8 @@ class Controller(QObject):
         entry = settings.runtime(name)
         if entry is None:
             return None, None, f"runtime '{name}' is not defined" if name else "no runtime configured"
+        if entry.engine != profile.engine:
+            return None, None, f"runtime '{name}' is for {entry.engine}, not {profile.engine}"
         rt = self.runtime_factory(entry)
         try:
             return rt, self.probe.info(rt), ""
@@ -166,7 +169,7 @@ class Controller(QObject):
         )
         if problem:
             spec.diagnostics = launch.Diagnostics(
-                d for d in spec.diagnostics if "no llama.cpp runtime" not in d.message
+                d for d in spec.diagnostics if "runtime configured (profile runtime" not in d.message
             )
             spec.diagnostics.insert(0, launch.Diagnostic(launch.Level.ERROR, problem))
         return spec
@@ -184,9 +187,11 @@ class Controller(QObject):
         picked = self.next_ctx(model.file) if use_picked else None
         if picked:
             return picked, CtxSource.PICKED
-        if profile.ctx_size:
-            return profile.ctx_size, CtxSource.PROFILE
-        g = launch.global_ctx(self.settings.global_.args)
+        engine = get_engine(profile.engine)
+        ctx = getattr(profile.options, engine.context_key, 0)
+        if ctx:
+            return ctx, CtxSource.PROFILE
+        g = launch.global_ctx(profile.engine, self.settings.global_for(profile.engine).args)
         if g:
             return g, CtxSource.GLOBAL
         n = self.model_ctx(model)
@@ -253,7 +258,9 @@ class Controller(QObject):
         if not found:
             return False
         model, profile = found
-        profile.ctx_size = ctx
+        engine = get_engine(profile.engine)
+        profile.options.invalid.pop(engine.context_key, None)
+        setattr(profile.options, engine.context_key, ctx)
         if not any(m is model for m in models):
             models.append(model)
         self.set_next_ctx(model_file, None)

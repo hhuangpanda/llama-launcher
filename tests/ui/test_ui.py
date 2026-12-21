@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QMenu
 
 from llama_launcher import startup
 from llama_launcher.__main__ import App
-from llama_launcher.config import Config, GlobalOptions, ModelEntry, Profile, RuntimeEntry
+from llama_launcher.config import Config, LlamaGlobalOptions, LlamaOptions, ModelEntry, Profile, RuntimeEntry
 from llama_launcher.controller import Controller
 from llama_launcher.launch import ProfileKey
 from llama_launcher.runtimes import Runtime
@@ -33,21 +33,21 @@ def env(tmp_path, qtbot):
     cfg.settings.port = free_port()
     cfg.settings.model_folders = [str(llm)]
     cfg.settings.runtimes = [RuntimeEntry("fake", str(FIXTURES))]
-    cfg.settings.global_ = GlobalOptions(idle_mode="off", args="--flash-attn on")
+    cfg.settings.global_llamacpp = LlamaGlobalOptions(idle_mode="off", args="--flash-attn on")
     cfg.save_settings()
     swift = str(llm / "Qwen3.8-27B-Swift-1.5-ajgazin-Orca-MTP-RCO-IQ3_XXS.gguf")
     cfg.models = [
         ModelEntry(
             swift,
             profiles=[
-                Profile("swift-orca", ctx_size=102400),
+                Profile("swift-orca", llamacpp=LlamaOptions(ctx_size=102400)),
                 Profile("mtp", args="--spec-type draft-mtp --spec-draft-n-max 2"),
             ],
         )
     ]
     cfg.save_profiles()
     mgr = ServerManager(tmp_path / "logs", tmp_path / "cwd", ready_timeout=10, poll=0.05, idle_poll=0.2)
-    c = Controller(cfg, mgr, runtime_factory=lambda e: Runtime(e.name, e.path, command_prefix=FAKE))
+    c = Controller(cfg, mgr, runtime_factory=lambda e: Runtime(e.name, e.path, command_prefix=FAKE, engine=e.engine))
     c.startup_key = TEST_RUN_KEY
     app = App(c, instance_name=f"llama-launcher-test-{uuid.uuid4().hex}")
     yield app, c, llm, swift
@@ -202,7 +202,7 @@ def test_profile_editor_preview_updates_live(env, qtbot):
     w.profiles_tab.editor.ctx.inherit.setChecked(False)
     w.profiles_tab.editor.ctx.spin.setValue(65536)
     assert "--ctx-size 65536" in w.profiles_tab.editor.preview.toPlainText() and w.dirty
-    assert c.config.models[0].profiles[1].ctx_size == 0  # not saved yet
+    assert c.config.models[0].profiles[1].llamacpp.ctx_size == 0  # not saved yet
     # mmproj dropdown lists only the 5120-dim projector; picking another file shows an error
     items = [w.profiles_tab.editor.mmproj.combo.itemData(i) for i in range(w.profiles_tab.editor.mmproj.combo.count())]
     assert [p.split("\\")[-1] for p in items if p] == ["Qwen3.8-27B-mmproj-blackfrost-ABLITERATED-Q8_0.gguf"]
@@ -211,7 +211,7 @@ def test_profile_editor_preview_updates_live(env, qtbot):
     assert "doesn't fit this model" in w.profiles_tab.editor.problems.text()
     w.save()
     c.config.load()
-    assert c.config.models[0].profiles[1].ctx_size == 65536
+    assert c.config.models[0].profiles[1].llamacpp.ctx_size == 65536
 
 
 # U14
@@ -230,7 +230,7 @@ def test_speculative_row_offers_only_fitting_types(env):
     assert "profile's args" in ed.spec_hint.text()
     ed.spec_ngram.setCurrentIndex(ed.spec_ngram.findData("ngram-mod"))
     p = ed.profile
-    assert p.spec_type == "draft-mtp,ngram-mod" and p.args == "--spec-draft-n-max 2"
+    assert p.llamacpp.spec_type == "draft-mtp,ngram-mod" and p.args == "--spec-draft-n-max 2"
     assert "--spec-type draft-mtp,ngram-mod" in ed.preview.toPlainText() and not ed.spec_hint.text()
 
     ink = llm / "ink.gguf"
@@ -246,7 +246,7 @@ def test_speculative_row_offers_only_fitting_types(env):
     assert ed.spec_draft.currentData() == "auto"
     opts = [ed.spec_draft.itemData(i) for i in range(ed.spec_draft.count())]
     assert opts == ["auto", "draft-dflash"]
-    assert not ed._model_form.isRowVisible(ed.mtp_hint) and not ed._profile_form.isRowVisible(ed.spec_hint)
+    assert not ed._profile_form.isRowVisible(ed.mtp_hint) and not ed._profile_form.isRowVisible(ed.spec_hint)
     ed.spec_draft.setCurrentIndex(ed.spec_draft.findData("auto"))
     ed.spec_ngram.setCurrentIndex(ed.spec_ngram.findData("ngram-mod"))
     assert "--spec-type draft-dflash,ngram-mod" in ed.preview.toPlainText()  # auto can't coexist with n-gram
@@ -257,7 +257,7 @@ def test_speculative_row_offers_only_fitting_types(env):
 
     ed.spec_ngram.setCurrentIndex(ed.spec_ngram.findData("ngram-mod"))
     ed.draft.combo.setCurrentIndex(0)  # draft removed: its type goes with it, n-gram stays
-    assert ed.profile.spec_type == "ngram-mod" and ed.spec_draft.currentData() == "off"
+    assert ed.profile.llamacpp.spec_type == "ngram-mod" and ed.spec_draft.currentData() == "off"
     assert "--spec-type ngram-mod" in ed.preview.toPlainText() and "✔" in ed.problems.text()
 
 
@@ -275,7 +275,7 @@ def test_editing_implicit_model_materializes_it(env):
     w.save()
     c.config.load()
     gemma = c.config.model(str(llm / "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"))
-    assert gemma and gemma.profiles[0].draft.endswith("mtp-gemma-4-12B-it-Q4_0.gguf")
+    assert gemma and gemma.profiles[0].llamacpp.draft.endswith("mtp-gemma-4-12B-it-Q4_0.gguf")
     assert gemma.profiles[0].args.endswith("3")
 
 
@@ -293,7 +293,7 @@ def test_context_picker_and_save_default(env, qtbot):
     qtbot.waitUntil(lambda: c.manager.status.state is State.RUNNING, timeout=10000)
     assert "32768" in c.manager.status.spec.argv
     c.config.load()
-    assert c.config.models[0].profile("swift-orca").ctx_size == 102400
+    assert c.config.models[0].profile("swift-orca").llamacpp.ctx_size == 102400
     sub["64k"].trigger()  # running model: pick a new context -> restart offered
     assert actions(app.tray.menu)["Restart to apply changes"].isVisible()
     sub = actions(app.tray.menu)["Qwen3.8-27B-Swift-1.5-ajgazin-Orca-MTP-RCO-IQ3_XXS"]  # labels updated live
@@ -379,17 +379,133 @@ def test_inherit_toggle_and_minutes(env):
     assert not w.profiles_tab.editor.ctx.inherit.isChecked() and w.profiles_tab.editor.ctx.spin.value() == 102400
     w.profiles_tab.editor.ctx.inherit.setChecked(True)  # back to inherit
     assert (
-        w.profiles_tab.editor.profile.ctx_size == 0 and "--ctx-size" not in w.profiles_tab.editor.preview.toPlainText()
+        w.profiles_tab.editor.profile.llamacpp.ctx_size == 0
+        and "--ctx-size" not in w.profiles_tab.editor.preview.toPlainText()
     )
     w.profiles_tab.editor.idle_mode.setCurrentIndex(w.profiles_tab.editor.idle_mode.findData("sleep"))
     w.profiles_tab.editor.idle_seconds.inherit.setChecked(False)
     w.profiles_tab.editor.idle_seconds.spin.setValue(5)
     assert (
-        w.profiles_tab.editor.profile.idle_seconds == 300
+        w.profiles_tab.editor.profile.llamacpp.idle_seconds == 300
         and "--sleep-idle-seconds 300" in w.profiles_tab.editor.preview.toPlainText()
     )
-    w.global_tab.idle_s.setValue(90)
-    assert w.settings.global_.idle_seconds == 5400 and w.global_tab.idle_s.suffix() == " min"
+    llama_global = w.global_tab.pages["llamacpp"]
+    llama_global.idle_s.setValue(90)
+    assert w.settings.global_llamacpp.idle_seconds == 5400 and llama_global.idle_s.suffix() == " min"
+
+
+def test_global_tab_has_engine_subtabs(env):
+    app, c, *_ = env
+    w = app.open_settings()
+    gtab = w.global_tab
+    w.tabs.setCurrentWidget(gtab)
+    assert [gtab.tabs.tabText(i) for i in range(gtab.tabs.count())] == ["llama.cpp", "Basalt", "RustingStrata"]
+    llama, basalt, strata = (gtab.pages[e] for e in ("llamacpp", "basalt", "rustingstrata"))
+    assert llama.cache_k is not None and llama.cache_k.isVisibleTo(w)
+    assert basalt.cache_k is None and strata.cache_k is None
+    assert [llama.idle.itemData(i) for i in range(llama.idle.count())] == ["sleep", "stop", "off"]
+    assert [basalt.idle.itemData(i) for i in range(basalt.idle.count())] == ["unload", "off"]
+    gtab.tabs.setCurrentIndex(1)
+    assert basalt.args.isVisible() and not llama.args.isVisible()
+    basalt.args.setPlainText("--kv nvfp4 --max-running 2")
+    basalt.idle_s.setValue(30)
+    assert w.settings.global_basalt.args == "--kv nvfp4 --max-running 2"
+    assert w.settings.global_basalt.idle_seconds == 1800
+    assert w.settings.global_llamacpp.args == "--flash-attn on"  # untouched
+    w.save()
+    c.config.load()
+    assert c.config.settings.global_basalt.args == "--kv nvfp4 --max-running 2"
+    assert c.config.settings.global_llamacpp.args == "--flash-attn on"
+
+
+def test_settings_window_shrinks_and_profile_rows_are_compact(env, qtbot):
+    from PySide6.QtWidgets import QPushButton
+
+    app, c, *_ = env
+    w = app.open_settings()
+    qtbot.waitExposed(w)
+    assert w.height() <= 760
+    w.resize(1000, 520)
+    qtbot.waitUntil(lambda: w.height() == 520, timeout=2000)
+    w.tabs.setCurrentWidget(w.runtimes_tab)
+    qtbot.waitUntil(lambda: w.runtimes_tab.isVisible(), timeout=2000)
+    for b in w.runtimes_tab.findChildren(QPushButton):
+        if b.text() in ("Add folder...", "Remove"):
+            assert b.isVisibleTo(w.runtimes_tab) and b.geometry().bottom() <= w.runtimes_tab.height()
+    for combo in w.runtimes_tab.defaults.values():
+        assert combo.isVisibleTo(w.runtimes_tab)
+    w.tabs.setCurrentWidget(w.profiles_tab)
+    qtbot.waitUntil(lambda: w.profiles_tab.isVisible(), timeout=2000)
+    ed = w.profiles_tab.editor
+    assert ed.name.parent() is ed._name_alias_row and ed.alias.parent() is ed._name_alias_row
+    assert ed.engine.parent() is ed._engine_runtime_row and ed.runtime.parent() is ed._engine_runtime_row
+    assert ed.idle_mode.parent() is ed._idle_wrap and ed.idle_seconds.parent() is ed._idle_wrap
+    assert w.profiles_tab.editor_scroll.verticalScrollBar().maximum() > 0
+    w.close()
+
+
+def test_profile_editor_engine_switch_filters_runtime_and_fields(env):
+    app, c, llm, swift = env
+    c.config.settings.runtimes.append(RuntimeEntry("strata", str(FIXTURES), "rustingstrata"))
+    w = app.open_settings()
+    tab, ed = w.profiles_tab, w.profiles_tab.editor
+    top = next(
+        tab.tree.topLevelItem(i)
+        for i in range(tab.tree.topLevelItemCount())
+        if tab.tree.topLevelItem(i).text(0).startswith("Qwen3.8-27B-Swift")
+    )
+    tab.tree.setCurrentItem(top.child(0))
+    assert ed.engine.currentData() == "llamacpp"
+    assert [ed.runtime.itemData(i) for i in range(ed.runtime.count())] == ["", "fake"]
+    assert ed.ctx.spin.value() == 102400 and ed.lora.isVisibleTo(ed) and not ed.threads.isVisibleTo(ed)
+    ed.engine.setCurrentIndex(ed.engine.findData("rustingstrata"))
+    assert ed.profile.engine == "rustingstrata"
+    assert [ed.runtime.itemData(i) for i in range(ed.runtime.count())] == ["", "strata"]
+    assert not ed.lora.isVisibleTo(ed) and not ed.draft.isVisibleTo(ed) and ed.threads.isVisibleTo(ed)
+    assert ed.ctx.spin.value() == 0 or ed.ctx.inherit.isChecked()
+    ed.ctx.inherit.setChecked(False)
+    ed.ctx.spin.setValue(65536)
+    assert ed.profile.rustingstrata.context == 65536 and "--ctx 65536" in ed.preview.toPlainText()
+    assert ed.profile.llamacpp.ctx_size == 102400  # hidden block preserved
+    ed.threads.inherit.setChecked(False)
+    ed.threads.spin.setValue(12)
+    assert "--threads 12" in ed.preview.toPlainText()
+    ed.engine.setCurrentIndex(ed.engine.findData("llamacpp"))
+    assert ed.profile.engine == "llamacpp" and ed.ctx.spin.value() == 102400
+    assert "--addr" not in ed.preview.toPlainText() and "--ctx-size 102400" in ed.preview.toPlainText()
+    w.save()
+    c.config.load()
+    saved = c.config.models[0].profile("swift-orca")
+    assert saved.engine == "llamacpp" and saved.llamacpp.ctx_size == 102400
+    assert saved.rustingstrata.context == 65536 and saved.rustingstrata.threads == 12
+
+
+def test_basalt_model_scanned_and_previewed(env):
+    app, c, llm, swift = env
+    (llm / "qwen.sw.basalt").write_bytes(b"BASALT")
+    c.config.settings.runtimes.append(RuntimeEntry("bs", str(FIXTURES), "basalt"))
+    w = app.open_settings()
+    w.folders_tab.rescan()
+    tab, ed = w.profiles_tab, w.profiles_tab.editor
+    top = next(
+        tab.tree.topLevelItem(i)
+        for i in range(tab.tree.topLevelItemCount())
+        if tab.tree.topLevelItem(i).text(0) == "qwen.sw"
+    )
+    tab.tree.setCurrentItem(top.child(0))
+    assert ed.engine.currentData() == "basalt" and ed.profile.engine == "basalt"
+    assert [ed.runtime.itemData(i) for i in range(ed.runtime.count())] == ["", "bs"]
+    assert not ed.lora.isVisibleTo(ed) and not ed.draft.isVisibleTo(ed) and not ed.mmproj.isVisibleTo(ed)
+    assert [ed.kv.itemData(i) for i in range(ed.kv.count())][:3] == ["", "fp16", "int8"]
+    ed.kv.setCurrentIndex(ed.kv.findData("nvfp4"))
+    ed.ctx.inherit.setChecked(False)
+    ed.ctx.spin.setValue(32768)
+    ed.slots.inherit.setChecked(False)
+    ed.slots.spin.setValue(2)
+    preview = ed.preview.toPlainText()
+    assert " serve " in preview and "qwen.sw.basalt" in preview
+    assert "--max-context 32768" in preview and "--kv nvfp4" in preview and "--max-running 2" in preview
+    assert "--idle-unload 3600" in preview and "✔" in ed.problems.text()
 
 
 def test_rescan_reports_counts(env):

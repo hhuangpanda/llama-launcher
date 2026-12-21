@@ -3,12 +3,12 @@ import pytest
 
 from llama_launcher import args, launch
 from llama_launcher import catalog as c
-from llama_launcher.config import GlobalOptions, ModelEntry, Profile, Settings
+from llama_launcher.config import LlamaGlobalOptions, LlamaOptions, ModelEntry, Profile, Settings
 from llama_launcher.runtimes import Runtime, VersionInfo
 
 
 def build(help, glob_args="", prof=None, model=None, settings=None, **kw):
-    s = settings or Settings(global_=GlobalOptions(args=glob_args, idle_mode="off"))
+    s = settings or Settings(global_llamacpp=LlamaGlobalOptions(args=glob_args, idle_mode="off"))
     m = model or ModelEntry(r"C:\m\model.gguf")
     p = prof or Profile("p")
     return launch.build(s, m, p, Runtime("rt", r"C:\rt", command_prefix=["srv"]), help, **kw)
@@ -31,7 +31,7 @@ def value(spec, *names):
 
 # A1
 def test_profile_ctx_replaces_global(release_help):
-    s = build(release_help, "--ctx-size 102400", Profile("p", ctx_size=76800))
+    s = build(release_help, "--ctx-size 102400", Profile("p", llamacpp=LlamaOptions(ctx_size=76800)))
     assert count(s, "--ctx-size", "-c") == 1 and value(s, "--ctx-size") == "76800"
 
 
@@ -54,7 +54,8 @@ def test_unset_removes_global_flag(release_help):
 
 
 def test_unset_can_drop_model_mmproj(release_help):
-    s = build(release_help, prof=Profile("p", unset=["-mm"]), model=ModelEntry(r"C:\m\a.gguf", mmproj=r"C:\m\p.gguf"))
+    p = Profile("p", unset=["-mm"], llamacpp=LlamaOptions(mmproj=r"C:\m\p.gguf"))
+    s = build(release_help, prof=p, model=ModelEntry(r"C:\m\a.gguf"))
     assert "--mmproj" not in s.argv
 
 
@@ -111,28 +112,35 @@ def test_per_runtime_flag_table(release_help, local_help):
 # A11
 @pytest.mark.parametrize("mode,expect", [("sleep", "3600"), ("stop", "3600"), ("off", None)])
 def test_idle_flag(release_help, mode, expect):
-    s = build(release_help, settings=Settings(global_=GlobalOptions(idle_mode=mode)))
+    s = build(release_help, settings=Settings(global_llamacpp=LlamaGlobalOptions(idle_mode=mode)))
     assert value(s, "--sleep-idle-seconds") == expect and s.idle_mode == mode
 
 
 def test_profile_idle_overrides_global(release_help):
-    s = build(release_help, settings=Settings(), prof=Profile("p", idle_mode="stop", idle_seconds=60))
+    s = build(
+        release_help, settings=Settings(), prof=Profile("p", llamacpp=LlamaOptions(idle_mode="stop", idle_seconds=60))
+    )
     assert value(s, "--sleep-idle-seconds") == "60" and s.idle_mode == "stop"
-    s = build(release_help, settings=Settings(), prof=Profile("p", idle_mode="off"))
+    s = build(release_help, settings=Settings(), prof=Profile("p", llamacpp=LlamaOptions(idle_mode="off")))
     assert "--sleep-idle-seconds" not in s.argv
 
 
 # A12
 def test_one_shot_ctx(release_help):
-    p = Profile("p", ctx_size=8192)
+    p = Profile("p", llamacpp=LlamaOptions(ctx_size=8192))
     s = build(release_help, prof=p, ctx_override=32768)
-    assert value(s, "--ctx-size") == "32768" and p.ctx_size == 8192
+    assert value(s, "--ctx-size") == "32768" and p.llamacpp.ctx_size == 8192
 
 
 # A13
 def test_model_fields_rendered_once_raw_wins(release_help):
-    m = ModelEntry(r"C:\m\a.gguf", mmproj=r"C:\m\p1.gguf")
-    s = build(release_help, model=m, prof=Profile("p", draft=r"C:\m\d.gguf", args=r"-mm C:\m\p2.gguf"))
+    m = ModelEntry(r"C:\m\a.gguf")
+    p = Profile(
+        "p",
+        llamacpp=LlamaOptions(mmproj=r"C:\m\p1.gguf", draft=r"C:\m\d.gguf"),
+        args=r"-mm C:\m\p2.gguf",
+    )
+    s = build(release_help, model=m, prof=p)
     assert count(s, "--mmproj", "-mm") == 1 and value(s, "-mm") == r"C:\m\p2.gguf"
     assert value(s, "--spec-draft-model") == r"C:\m\d.gguf"
     assert any("overrides the model's mmproj" in d.message for d in s.diagnostics)
@@ -145,13 +153,13 @@ def test_alias_default_and_override(release_help):
 
 
 def test_cache_types_layering(release_help):
-    st = Settings(global_=GlobalOptions(cache_type_k="q8_0", cache_type_v="q8_0", idle_mode="off"))
-    s = build(release_help, settings=st, prof=Profile("p", cache_type_v="q4_0"))
+    st = Settings(global_llamacpp=LlamaGlobalOptions(cache_type_k="q8_0", cache_type_v="q8_0", idle_mode="off"))
+    s = build(release_help, settings=st, prof=Profile("p", llamacpp=LlamaOptions(cache_type_v="q4_0")))
     assert value(s, "--cache-type-k") == "q8_0" and value(s, "--cache-type-v") == "q4_0"
 
 
 def test_env_api_key_and_strip(release_help):
-    st = Settings(api_key="dummy", global_=GlobalOptions(idle_mode="off"))
+    st = Settings(api_key="dummy", global_llamacpp=LlamaGlobalOptions(idle_mode="off"))
     s = build(release_help, settings=st, base_env={"PATH": "x", "LLAMA_ARG_CTX_SIZE": "1", "LLAMA_API_KEY": "old"})
     assert s.env == {"PATH": "x", "LLAMA_API_KEY": "dummy"} and "dummy" not in s.argv
 
@@ -189,15 +197,16 @@ def test_missing_model_file(release_help, tmp_path):
 
 def test_mmproj_mismatch_blocked(release_help, llm):
     d, cache = llm
-    m = ModelEntry(str(d / "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"), mmproj=str(d / "Qwen3.6-35B-A3B-mmproj-F16.gguf"))
-    s = build(release_help, model=m, get_info=cache.get)
+    m = ModelEntry(str(d / "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"))
+    p = Profile("p", llamacpp=LlamaOptions(mmproj=str(d / "Qwen3.6-35B-A3B-mmproj-F16.gguf")))
+    s = build(release_help, model=m, prof=p, get_info=cache.get)
     assert not s.ok and "doesn't fit this model (projection 2048 vs model embedding 3840)" in s.diagnostics[0].message
 
 
 def test_draft_mismatch_blocked(release_help, llm):
     d, cache = llm
     m = ModelEntry(str(d / "Qwen3.8-27B-GSQ-RCO-IQ3_XXS.gguf"))
-    p = Profile("p", draft=str(d / "mtp-gemma-4-12B-it-Q4_0.gguf"))
+    p = Profile("p", llamacpp=LlamaOptions(draft=str(d / "mtp-gemma-4-12B-it-Q4_0.gguf")))
     s = build(release_help, prof=p, model=m, get_info=cache.get)
     assert not s.ok and "doesn't fit a qwen35 model" in s.diagnostics[0].message
 
@@ -216,7 +225,9 @@ def ink(tmp_path):
 def ink_build(release_help, ink, spec="", glob_args="", prof_args="", draft=True, version=None):
     d, cache = ink
     m = ModelEntry(str(d / "ink.gguf"))
-    p = Profile("p", draft=str(d / "dspark-ink.gguf") if draft else "", spec_type=spec, args=prof_args)
+    p = Profile(
+        "p", llamacpp=LlamaOptions(draft=str(d / "dspark-ink.gguf") if draft else "", spec_type=spec), args=prof_args
+    )
     return build(release_help, glob_args, p, m, get_info=cache.get, version=version)
 
 
@@ -274,10 +285,10 @@ def test_lora_field_and_mismatch(release_help, llm):
     gemma, qwen = (
         ModelEntry(str(d / f)) for f in ("gemma-4-12B-it-qat-UD-Q4_K_XL.gguf", "Qwen3.8-27B-GSQ-RCO-IQ3_XXS.gguf")
     )
-    ok = build(release_help, prof=Profile("p", lora=lora), model=gemma, get_info=cache.get)
+    ok = build(release_help, prof=Profile("p", llamacpp=LlamaOptions(lora=lora)), model=gemma, get_info=cache.get)
     assert ok.ok and value(ok, "--lora") == lora
     assert "--lora" not in build(release_help, prof=Profile("q"), model=gemma, get_info=cache.get).argv
-    bad = build(release_help, prof=Profile("p", lora=lora), model=qwen, get_info=cache.get)
+    bad = build(release_help, prof=Profile("p", llamacpp=LlamaOptions(lora=lora)), model=qwen, get_info=cache.get)
     assert (
         not bad.ok
         and "lora gemma-4-12B-style-LoRA.gguf (arch gemma4) doesn't fit a qwen35" in bad.diagnostics[0].message
@@ -296,7 +307,7 @@ def test_mtp_needs_head(release_help, llm, file, ok):
 def test_mtp_draft_needs_spec_type(release_help, llm):
     d, cache = llm
     m = ModelEntry(str(d / "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"))
-    p = Profile("p", draft=str(d / "mtp-gemma-4-12B-it-Q4_0.gguf"))
+    p = Profile("p", llamacpp=LlamaOptions(draft=str(d / "mtp-gemma-4-12B-it-Q4_0.gguf")))
     s = build(release_help, prof=p, model=m, get_info=cache.get)
     assert not s.ok and "is an MTP head: add --spec-type draft-mtp" in s.diagnostics[0].message
     assert build(release_help, "--spec-type draft-mtp", prof=p, model=m, get_info=cache.get).ok
@@ -307,7 +318,7 @@ def test_ctx_over_trained_warns(release_help, llm):
     s = build(
         release_help,
         model=ModelEntry(str(d / "Qwen3.8-27B-UD-Q2_K_XL.gguf")),
-        prof=Profile("p", ctx_size=300000),
+        prof=Profile("p", llamacpp=LlamaOptions(ctx_size=300000)),
         get_info=cache.get,
     )
     assert s.ok and s.diagnostics[0].level == "warning"
@@ -325,7 +336,11 @@ def test_model_rows_merge_configured_and_scanned(llm):
     assert [p.name for p in rows["Qwen3.8-27B-UD-Q2_K_XL"].model.profiles] == ["a", "b"]
     assert rows["missing"].exists is False
     gemma = rows["gemma-4-12B-it-qat-UD-Q4_K_XL"]
-    assert gemma.implicit and gemma.model.profiles[0].draft and gemma.model.profiles[0].spec_type == "draft-mtp"
+    assert (
+        gemma.implicit
+        and gemma.model.profiles[0].llamacpp.draft
+        and gemma.model.profiles[0].llamacpp.spec_type == "draft-mtp"
+    )
     assert rows["Qwen3.6-35B-A3B-UD-Q4_K_M"].model.profiles[0].args == ""
 
 

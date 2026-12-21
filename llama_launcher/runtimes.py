@@ -1,4 +1,4 @@
-"""llama.cpp builds: locating llama-server.exe, reading its version and flag table."""
+"""Engine executables: locating them, reading their version and (for llama.cpp) flag table."""
 
 from __future__ import annotations
 
@@ -70,8 +70,12 @@ class VersionInfo:
     commit: str
 
     def label(self) -> str:
-        b = f"b{self.build}" if self.build is not None else "unknown build"
-        return f"{b} ({self.commit})" if self.commit else b
+        if self.build is not None:
+            b = f"b{self.build}"
+            return f"{b} ({self.commit})" if self.commit else b
+        if self.version and self.version != "unknown":
+            return self.version
+        return "unknown build"
 
 
 def parse_version(text: str) -> VersionInfo:
@@ -87,12 +91,20 @@ def parse_version(text: str) -> VersionInfo:
 @dataclass
 class Runtime:
     name: str
-    path: str  # folder holding llama-server.exe
+    path: str  # folder holding the engine executable (or the executable itself)
     command_prefix: list[str] | None = None  # tests: [python, fake_server.py]
+    engine: str = "llamacpp"
+
+    @property
+    def _engine(self):
+        from llama_launcher.engines import get_engine
+
+        return get_engine(self.engine)
 
     @property
     def exe(self) -> str:
-        return os.path.join(self.path, EXE_NAME)
+        found = self._engine.find_exe(self.path)
+        return found or os.path.join(self.path, self._engine.exe_names[0])
 
     def command(self) -> list[str]:
         return list(self.command_prefix) if self.command_prefix else [self.exe]
@@ -101,10 +113,11 @@ class Runtime:
         """Problem description, or None when usable."""
         if self.command_prefix:
             return None
-        if not os.path.isdir(self.path):
+        engine = self._engine
+        if not os.path.exists(self.path):
             return f"runtime '{self.name}': folder not found: {self.path}"
-        if not os.path.isfile(self.exe):
-            return f"runtime '{self.name}': {EXE_NAME} not found in {self.path}"
+        if engine.find_exe(self.path) is None:
+            return f"runtime '{self.name}': {engine.exe_hint()} not found in {self.path}"
         return None
 
 
@@ -115,7 +128,8 @@ class RuntimeInfo:
 
 
 class RuntimeProbe:
-    """Runs --version/--help once per executable (re-run when its mtime changes)."""
+    """Runs --version (and --help where the engine parses one) once per executable;
+    re-run when its mtime changes."""
 
     def __init__(self):
         self._cache: dict[tuple, RuntimeInfo] = {}
@@ -128,23 +142,28 @@ class RuntimeProbe:
             mtime = os.stat(target).st_mtime_ns
         except OSError:
             mtime = None
-        return (tuple(cmd), mtime)
+        return (tuple(cmd), rt.engine, mtime)
 
     def info(self, rt: Runtime) -> RuntimeInfo:
+        from llama_launcher.engines import get_engine
+
         problem = rt.check()
         if problem:
             raise RuntimeError(problem)
         sig = self._sig(rt)
         if sig not in self._cache:
+            engine = get_engine(rt.engine)
             self.runs += 1
-            self._cache[sig] = RuntimeInfo(parse_version(self._run(rt, VERSION)), parse_help(self._run(rt, HELP)))
+            version = engine.parse_version(self._run(rt, *engine.version_args))
+            help_table = engine.parse_help(self._run(rt, *engine.help_args)) if engine.help_args else HelpTable()
+            self._cache[sig] = RuntimeInfo(version, help_table)
         return self._cache[sig]
 
     @staticmethod
-    def _run(rt: Runtime, flag: str) -> str:
+    def _run(rt: Runtime, *flags: str) -> str:
         try:
             r = subprocess.run(
-                rt.command() + [flag],
+                rt.command() + list(flags),
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -152,5 +171,19 @@ class RuntimeProbe:
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except (OSError, subprocess.TimeoutExpired) as e:
-            raise RuntimeError(f"runtime '{rt.name}': {flag} failed: {e}") from e
+            raise RuntimeError(f"runtime '{rt.name}': {' '.join(flags)} failed: {e}") from e
         return r.stdout + r.stderr
+
+
+__all__ = [
+    "EXE_NAME",
+    "HELP",
+    "VERSION",
+    "HelpTable",
+    "Runtime",
+    "RuntimeInfo",
+    "RuntimeProbe",
+    "VersionInfo",
+    "parse_help",
+    "parse_version",
+]

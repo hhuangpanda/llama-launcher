@@ -12,17 +12,29 @@ from tomlkit.items import AoT
 
 from llama_launcher.paths import norm, read_text, replace_file
 
+SCHEMA_VERSION = 2
 DEFAULT_PROFILE = "default_profile"
+DEFAULT_ENGINE = "llamacpp"
+ENGINE_IDS = ("llamacpp", "basalt", "rustingstrata")
+DEFAULT_IDLE_SECONDS = 3600
 
 
 class IdleMode(StrEnum):
     SLEEP = "sleep"
     STOP = "stop"
+    UNLOAD = "unload"
     OFF = "off"
 
 
-IDLE_MODES = tuple(m.value for m in IdleMode)
+# Each engine has its own idle modes; the launcher translates them to that engine's flags.
+IDLE_MODES = {
+    "llamacpp": (IdleMode.SLEEP.value, IdleMode.STOP.value, IdleMode.OFF.value),
+    "basalt": (IdleMode.UNLOAD.value, IdleMode.OFF.value),
+    "rustingstrata": (IdleMode.UNLOAD.value, IdleMode.OFF.value),
+}
 CACHE_TYPES = ("f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
+BASALT_KV_TYPES = ("fp16", "int8", "nvfp4", "q4_0", "k8v4", "k8v5", "fp8")
+STRATA_KV_TYPES = ("f16", "q8", "q4", "q2", "turbo4", "turbo4-3", "turbo4-2", "turbo3", "turbo2", "turbo3-2")
 
 
 class ConfigError(ValueError):
@@ -52,55 +64,130 @@ def _sections(cls) -> set[str]:
 class RuntimeEntry:
     name: str
     path: str
+    engine: str = DEFAULT_ENGINE
 
 
 @dataclass
-class GlobalOptions:
-    cache_type_k: str = ""
-    cache_type_v: str = ""
-    idle_mode: str = IdleMode.SLEEP.value
-    idle_seconds: int = 3600
+class EngineGlobalOptions:
+    idle_mode: str = IdleMode.OFF.value
+    idle_seconds: int = DEFAULT_IDLE_SECONDS
     args: str = ""
 
 
 @dataclass
-class Settings:
-    port: int = 9931
-    listen: str = "127.0.0.1"
-    api_key: str = ""
-    launch_at_startup: bool = False
-    default_runtime: str = ""
-    model_folders: list[str] = field(default_factory=list)
-    global_: GlobalOptions = section("global", GlobalOptions)
-    runtimes: list[RuntimeEntry] = section("runtimes", list)
-
-    def runtime(self, name: str) -> RuntimeEntry | None:
-        return next((r for r in self.runtimes if r.name == name), None)
+class LlamaGlobalOptions(EngineGlobalOptions):
+    idle_mode: str = IdleMode.SLEEP.value
+    cache_type_k: str = ""
+    cache_type_v: str = ""
 
 
 @dataclass
-class Profile:
-    name: str = DEFAULT_PROFILE
-    alias: str = ""
-    runtime: str = ""
+class BasaltGlobalOptions(EngineGlobalOptions):
+    idle_mode: str = IdleMode.UNLOAD.value
+
+
+@dataclass
+class StrataGlobalOptions(EngineGlobalOptions):
+    idle_mode: str = IdleMode.UNLOAD.value
+
+
+GLOBAL_OPTIONS = {
+    "llamacpp": LlamaGlobalOptions,
+    "basalt": BasaltGlobalOptions,
+    "rustingstrata": StrataGlobalOptions,
+}
+
+
+@dataclass
+class LlamaOptions:
     ctx_size: int = 0
     cache_type_k: str = ""
     cache_type_v: str = ""
+    slots: int = 0
     idle_mode: str = ""
     idle_seconds: int = 0
     draft: str = ""
     lora: str = ""
     spec_type: str = ""  # "" inherits from args, "auto" passes none, else the --spec-type value
+    mmproj: str = ""
+    invalid: dict[str, str] = invalid_values()
+
+
+@dataclass
+class BasaltOptions:
+    context: int = 0
+    kv: str = ""
+    slots: int = 0
+    idle_mode: str = ""
+    idle_seconds: int = 0
+    invalid: dict[str, str] = invalid_values()
+
+
+@dataclass
+class StrataOptions:
+    context: int = 0
+    kv: str = ""
+    slots: int = 0
+    threads: int = 0
+    mmproj: str = ""
+    idle_mode: str = ""
+    idle_seconds: int = 0
+    invalid: dict[str, str] = invalid_values()
+
+
+PROFILE_OPTIONS = {
+    "llamacpp": LlamaOptions,
+    "basalt": BasaltOptions,
+    "rustingstrata": StrataOptions,
+}
+
+
+@dataclass
+class Settings:
+    schema: int = SCHEMA_VERSION
+    port: int = 9931
+    listen: str = "127.0.0.1"
+    api_key: str = ""
+    launch_at_startup: bool = False
+    model_folders: list[str] = field(default_factory=list)
+    default_runtimes: dict[str, str] = section("default_runtimes", dict)
+    global_llamacpp: LlamaGlobalOptions = section("global", LlamaGlobalOptions)
+    global_basalt: BasaltGlobalOptions = section("global", BasaltGlobalOptions)
+    global_rustingstrata: StrataGlobalOptions = section("global", StrataGlobalOptions)
+    runtimes: list[RuntimeEntry] = section("runtimes", list)
+
+    def runtime(self, name: str) -> RuntimeEntry | None:
+        return next((r for r in self.runtimes if r.name == name), None)
+
+    def runtimes_for(self, engine: str) -> list[RuntimeEntry]:
+        return [r for r in self.runtimes if r.engine == engine]
+
+    def global_for(self, engine: str) -> EngineGlobalOptions:
+        return getattr(self, f"global_{engine}") if engine in ENGINE_IDS else self.global_llamacpp
+
+
+@dataclass
+class Profile:
+    name: str = DEFAULT_PROFILE
+    engine: str = DEFAULT_ENGINE
+    alias: str = ""
+    runtime: str = ""
     args: str = ""
     unset: list[str] = field(default_factory=list)
+    env: list[str] = field(default_factory=list)
+    llamacpp: LlamaOptions = section("llamacpp", LlamaOptions)
+    basalt: BasaltOptions = section("basalt", BasaltOptions)
+    rustingstrata: StrataOptions = section("rustingstrata", StrataOptions)
     invalid: dict[str, str] = invalid_values()
+
+    @property
+    def options(self) -> LlamaOptions | BasaltOptions | StrataOptions:
+        return getattr(self, self.engine) if self.engine in ENGINE_IDS else self.llamacpp
 
 
 @dataclass
 class ModelEntry:
     file: str
-    mmproj: str = ""
-    draft: str = ""  # files before 0.3.0: copied to each profile without its own on load, then saved per profile
     profiles: list[Profile] = section("profiles", list)
     invalid: dict[str, str] = invalid_values()
 
@@ -110,21 +197,32 @@ class ModelEntry:
 
 _DEFAULT_SETTINGS_TEXT = """\
 # llama-launcher settings. Edited by the app; hand edits are picked up automatically.
+schema = 2
 port = 9931
 listen = "127.0.0.1"   # "0.0.0.0" to listen on the LAN
 api_key = ""           # empty = no key
 launch_at_startup = false
-default_runtime = ""
 model_folders = []
 
-[global]
+[global.llamacpp]
 idle_mode = "sleep"    # sleep | stop | off
+idle_seconds = 3600
+args = ""
+
+[global.basalt]
+idle_mode = "unload"   # unload | off
+idle_seconds = 3600
+args = ""
+
+[global.rustingstrata]
+idle_mode = "unload"   # unload | off
 idle_seconds = 3600
 args = ""
 """
 _DEFAULT_PROFILES_TEXT = """\
-# llama-launcher profiles: one [[models]] per .gguf, each with one or more [[models.profiles]].
-# Profile fields left out inherit from [global] in settings.toml.
+# llama-launcher profiles: one [[models]] per model file, each with one or more [[models.profiles]].
+# Profile fields left out inherit from [global.<engine>] in settings.toml.
+schema = 2
 """
 
 
@@ -153,22 +251,35 @@ def _fill(cls, table, where: str, problems: list[str]) -> tuple:
     return cls(**kwargs), bad
 
 
-def _check_options(obj, where: str, allow_empty: bool) -> dict[str, str]:
-    """{key: problem} for idle and cache values out of range."""
+def _check_choices(name: str, value: str, allowed: tuple[str, ...], where: str) -> str:
+    return f"{where}: {name} '{value}' is not one of {', '.join(allowed)}"
+
+
+def _check_options(engine: str, obj, where: str, allow_empty: bool) -> dict[str, str]:
+    """{key: problem} for idle, cache, and other engine option values out of range or choice."""
     bad = {}
-    if obj.idle_mode not in IDLE_MODES and not (allow_empty and obj.idle_mode == ""):
-        bad["idle_mode"] = f"{where}: idle_mode '{obj.idle_mode}' is not one of {', '.join(IDLE_MODES)}"
-    if obj.idle_seconds < 0:
+    modes = IDLE_MODES.get(engine, ())
+    if obj.idle_mode not in modes and not (allow_empty and obj.idle_mode == ""):
+        bad["idle_mode"] = _check_choices("idle_mode", obj.idle_mode, modes, where)
+    if "idle_seconds" in _scalars(type(obj)) and obj.idle_seconds < 0:
         bad["idle_seconds"] = f"{where}: idle_seconds must be >= 0"
     for k in ("cache_type_k", "cache_type_v"):
-        v = getattr(obj, k)
-        if v and v not in CACHE_TYPES:
-            bad[k] = f"{where}: {k} '{v}' is not one of {', '.join(CACHE_TYPES)}"
+        if k in _scalars(type(obj)):
+            v = getattr(obj, k)
+            if v and v not in CACHE_TYPES:
+                bad[k] = _check_choices(k, v, CACHE_TYPES, where)
+    if engine == "basalt" and getattr(obj, "kv", "") and obj.kv not in BASALT_KV_TYPES:
+        bad["kv"] = _check_choices("kv", obj.kv, BASALT_KV_TYPES, where)
+    if engine == "rustingstrata" and getattr(obj, "kv", "") and obj.kv not in STRATA_KV_TYPES:
+        bad["kv"] = _check_choices("kv", obj.kv, STRATA_KV_TYPES, where)
+    for k in ("ctx_size", "context", "slots", "threads"):
+        if k in _scalars(type(obj)) and getattr(obj, k) < 0:
+            bad[k] = f"{where}: {k} must be >= 0"
     return bad
 
 
 def _mark_invalid(obj, bad: dict[str, str], what: str, problems: list[str]) -> None:
-    """A model or profile with bad values loads but can't launch; the values stay at defaults in memory."""
+    """A model, profile, or options block with bad values loads but can't launch; values stay at defaults in memory."""
     d = type(obj)() if not isinstance(obj, ModelEntry) else ModelEntry(obj.file)
     for key, msg in bad.items():
         setattr(obj, key, getattr(d, key))
@@ -191,25 +302,53 @@ def parse_settings(doc, where="settings.toml", problems: list[str] | None = None
     # A bad value here affects every profile, so it rejects the file instead of running on a default.
     s, bad = _fill(Settings, data, where, problems)
     _raise_first(bad)
-    s.global_, bad = _fill(GlobalOptions, data.get("global", {}), f"{where} [global]", problems)
-    _raise_first(bad)
-    _raise_first(_check_options(s.global_, f"{where} [global]", allow_empty=False))
     if not 1 <= s.port <= 65535:
         raise ConfigError(f"{where}: port must be 1-65535")
-    for i, r in enumerate(data.get("runtimes", [])):
-        if not _runtime_ok(r):
-            problems.append(f"{where}: runtimes[{i}] needs 'name' and 'path'; skipped")
-        elif s.runtime(str(r["name"])):
-            problems.append(f"{where}: runtimes[{i}] name '{r['name']}' is used twice; skipped")
+
+    default_runtimes = data.get("default_runtimes", {})
+    if not isinstance(default_runtimes, dict):
+        raise ConfigError(f"{where} [default_runtimes]: must be a table")
+    for engine, name in default_runtimes.items():
+        if engine not in ENGINE_IDS:
+            problems.append(f"{where} [default_runtimes]: unknown engine '{engine}', ignored")
+        elif not isinstance(name, str):
+            problems.append(f"{where} [default_runtimes]: '{engine}' must be str, got {type(name).__name__}")
         else:
-            s.runtimes.append(RuntimeEntry(str(r["name"]), str(r["path"])))
+            s.default_runtimes[engine] = name
+
+    globals_table = data.get("global", {})
+    if not isinstance(globals_table, dict):
+        raise ConfigError(f"{where} [global]: must be a table")
+    for key in globals_table:
+        if key not in ENGINE_IDS:
+            problems.append(f"{where} [global]: unknown key '{key}', ignored")
+    for engine in ENGINE_IDS:
+        raw = globals_table.get(engine, {})
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{where} [global.{engine}]: must be a table")
+        gw = f"{where} [global.{engine}]"
+        g, bad = _fill(GLOBAL_OPTIONS[engine], raw, gw, problems)
+        _raise_first(bad)
+        _raise_first(_check_options(engine, g, gw, allow_empty=False))
+        setattr(s, f"global_{engine}", g)
+
+    for i, r in enumerate(data.get("runtimes", [])):
+        rw = f"{where}: runtimes[{i}]"
+        if not _runtime_ok(r):
+            problems.append(f"{rw} needs 'name' and 'path'; skipped")
+        elif r.get("engine", DEFAULT_ENGINE) not in ENGINE_IDS:
+            problems.append(f"{rw} has unknown engine '{r.get('engine')}'; skipped")
+        elif s.runtime(str(r["name"])):
+            problems.append(f"{rw} name '{r['name']}' is used twice; skipped")
+        else:
+            s.runtimes.append(RuntimeEntry(str(r["name"]), str(r["path"]), str(r.get("engine", DEFAULT_ENGINE))))
     return s
 
 
 def parse_profiles(doc, where="profiles.toml", problems: list[str] | None = None) -> list[ModelEntry]:
     problems = [] if problems is None else problems
     data = doc.unwrap() if hasattr(doc, "unwrap") else dict(doc)
-    for key in sorted(set(data) - {"models"}):
+    for key in sorted(set(data) - {"models", "schema"}):
         problems.append(f"{where}: unknown key '{key}', ignored")
     out: list[ModelEntry] = []
     seen: set[str] = set()
@@ -228,17 +367,29 @@ def parse_profiles(doc, where="profiles.toml", problems: list[str] | None = None
         for j, p in enumerate(m.get("profiles", [])):
             pw = f"{w}.profiles[{j}]"
             prof, bad = _fill(Profile, p, pw, problems)
+            if "engine" not in p:
+                prof.engine = DEFAULT_ENGINE
+            if prof.engine not in ENGINE_IDS:
+                bad["engine"] = f"{pw}: engine '{prof.engine}' is not one of {', '.join(ENGINE_IDS)}"
             if "name" in bad or not prof.name or entry.profile(prof.name):
                 problems.append(f"{pw}: profile name invalid or used twice; skipped")
                 continue
-            bad.update(_check_options(prof, pw, allow_empty=True))
+            for i, item in enumerate(prof.env):
+                if not isinstance(item, str) or "=" not in item or not item.partition("=")[0]:
+                    bad["env"] = f"{pw}: env[{i}] must be KEY=VALUE"
+                    break
+            for engine in ENGINE_IDS:
+                if engine not in p:
+                    continue
+                ow = f"{pw}.{engine}"
+                opts, obad = _fill(PROFILE_OPTIONS[engine], p[engine], ow, problems)
+                obad.update(_check_options(engine, opts, ow, allow_empty=True))
+                if obad:
+                    _mark_invalid(opts, obad, "profile", problems)
+                setattr(prof, engine, opts)
             if bad:
                 _mark_invalid(prof, bad, "profile", problems)
-            if entry.draft and "draft" not in p:
-                prof.draft = entry.draft
             entry.profiles.append(prof)
-        if entry.profiles:
-            entry.draft = ""
         out.append(entry)
     return out
 
@@ -283,6 +434,19 @@ def _sync(table, obj, keep_defaults=()):
             table[f.name] = _toml_value(value)
 
 
+def _sync_engine_block(pt, prof: Profile, engine: str) -> None:
+    """Sync one [models.profiles.<engine>] table; keep it only when it has anything in it."""
+    opts = getattr(prof, engine)
+    existing = pt.get(engine)
+    table = existing if isinstance(existing, dict) else tomlkit.table()
+    _sync(table, opts)
+    if len(table):
+        if existing is None:
+            pt[engine] = table
+    elif existing is not None:
+        del pt[engine]
+
+
 class Config:
     def __init__(self, settings_path: Path, profiles_path: Path):
         self.settings_path = Path(settings_path)
@@ -291,7 +455,7 @@ class Config:
         self._pdoc = None
         self.settings = Settings()
         self.models: list[ModelEntry] = []
-        self.problems: list[str] = []  # from the last successful load
+        self.problems: list[str] = []
         self._mtimes: tuple = (None, None)
 
     # ---- loading ----
@@ -304,12 +468,18 @@ class Config:
     def load(self) -> None:
         """Load both files (creating defaults). A file that isn't valid TOML raises and the previous
         config is kept; bad keys and entries are skipped and listed in self.problems."""
+        from llama_launcher import migrate
+
         if not self.settings_path.exists():
             self.settings_path.parent.mkdir(parents=True, exist_ok=True)
             self.settings_path.write_text(_DEFAULT_SETTINGS_TEXT, encoding="utf-8")
         if not self.profiles_path.exists():
             self.profiles_path.parent.mkdir(parents=True, exist_ok=True)
             self.profiles_path.write_text(_DEFAULT_PROFILES_TEXT, encoding="utf-8")
+        try:
+            migrate.migrate_files(self.settings_path, self.profiles_path, write=True)
+        except migrate.MigrationError as e:
+            raise ConfigError(str(e)) from e
         try:
             sdoc = tomlkit.parse(read_text(self.settings_path))
         except Exception as e:
@@ -332,14 +502,29 @@ class Config:
     def save_settings(self) -> None:
         s, doc = self.settings, self._sdoc
         _sync(doc, s, keep_defaults=tuple(_scalars(Settings)))
-        if "global" not in doc:
+        if "global" not in doc or not isinstance(doc["global"], dict):
             doc["global"] = tomlkit.table()
-        _sync(doc["global"], s.global_, keep_defaults=("idle_mode", "idle_seconds", "args"))
+        for engine in ENGINE_IDS:
+            gtab = doc["global"]
+            if engine not in gtab or not isinstance(gtab[engine], dict):
+                gtab[engine] = tomlkit.table()
+            _sync(gtab[engine], getattr(s, f"global_{engine}"), keep_defaults=("idle_mode", "idle_seconds", "args"))
+        if s.default_runtimes:
+            if "default_runtimes" not in doc or not isinstance(doc["default_runtimes"], dict):
+                doc["default_runtimes"] = tomlkit.table()
+            dr = doc["default_runtimes"]
+            for engine in list(dr):
+                if engine not in s.default_runtimes:
+                    del dr[engine]
+            for engine, name in s.default_runtimes.items():
+                dr[engine] = name
+        elif "default_runtimes" in doc:
+            del doc["default_runtimes"]
         existing, skipped = _first_by(doc.get("runtimes", []), lambda t: t["name"] if _runtime_ok(t) else None)
         aot = AoT([])
         for r in s.runtimes:
             t = existing.get(r.name) or tomlkit.table()
-            t["name"], t["path"] = r.name, _toml_value(r.path)
+            t["name"], t["engine"], t["path"] = r.name, r.engine, _toml_value(r.path)
             aot.append(t)
         for t in skipped:
             aot.append(t)
@@ -349,8 +534,15 @@ class Config:
             doc["runtimes"] = aot
         self._write(self.settings_path, doc)
 
+    def _sync_profile(self, pt, prof: Profile) -> None:
+        _sync(pt, prof, keep_defaults=("name", "engine"))
+        for engine in ENGINE_IDS:
+            _sync_engine_block(pt, prof, engine)
+
     def save_profiles(self) -> None:
         doc = self._pdoc
+        if "schema" in doc:
+            doc["schema"] = SCHEMA_VERSION
         current = doc.get("models") or []
         same_shape = len(current) == len(self.models) and all(
             norm(t.get("file") or "") == norm(m.file)
@@ -361,7 +553,7 @@ class Config:
             for t, m in zip(current, self.models, strict=True):
                 _sync(t, m, keep_defaults=("file",))
                 for pt, p in zip(t.get("profiles", []), m.profiles, strict=True):
-                    _sync(pt, p, keep_defaults=("name",))
+                    self._sync_profile(pt, p)
             self._write(self.profiles_path, doc)
             return
         old_models, skipped = _first_by(
@@ -377,7 +569,7 @@ class Config:
             paot = AoT([])
             for p in m.profiles:
                 pt = old_profiles.get(p.name) or tomlkit.table()
-                _sync(pt, p, keep_defaults=("name",))
+                self._sync_profile(pt, p)
                 paot.append(pt)
             for pt in skipped_profiles:
                 paot.append(pt)

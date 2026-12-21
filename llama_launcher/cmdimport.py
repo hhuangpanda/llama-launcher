@@ -1,11 +1,13 @@
-"""Import profiles from llama-server command lines.
+"""Import profiles from engine command lines (llama-server, basalt, rustingstrata).
 
     python -m llama_launcher.cmdimport FILE [--write] [--replace] [--show-commands]
 
 FILE (or - for stdin) is JSON: a list of {"name": "...", "command": [...]} where "command" is a full
-llama-server command line (exe first), as a list or a single string. Nothing is written without
+engine command line (exe first), as a list or a single string. Entries may carry "engine" (inferred
+from the executable name when absent) and "env" (a {name: value} object). Nothing is written without
 --write. A profile that already exists with different settings is a conflict and is skipped unless
---replace is given; runtimes and model folders are matched by path, so re-running adds nothing twice.
+--replace is given; runtimes and model folders are matched by path and engine, so re-running adds
+nothing twice.
 """
 
 from __future__ import annotations
@@ -15,13 +17,26 @@ import copy
 import json
 import os
 import sys
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
 from llama_launcher import launch, paths
 from llama_launcher.args import ArgError, Flag, format_argv, join_flags, parse, tokenize
-from llama_launcher.config import Config, ConfigError, IdleMode, ModelEntry, Profile, RuntimeEntry, Settings
+from llama_launcher.config import (
+    PROFILE_OPTIONS,
+    Config,
+    ConfigError,
+    IdleMode,
+    LlamaOptions,
+    ModelEntry,
+    Profile,
+    RuntimeEntry,
+    Settings,
+)
+from llama_launcher.engines import ENGINES, get_engine
+from llama_launcher.engines.base import Engine
 from llama_launcher.paths import norm
 from llama_launcher.runtimes import HelpTable, Runtime, RuntimeProbe
 from llama_launcher.server_flags import (
@@ -33,8 +48,8 @@ from llama_launcher.server_flags import (
     FIELDS,
     LORA,
     MANAGED,
+    MMPROJ,
     MODEL,
-    SIDECAR_FLAGS,
     SLEEP_IDLE_SECONDS,
 )
 
@@ -57,6 +72,8 @@ class Outcome(StrEnum):
 class Entry:
     name: str
     argv: list[str]
+    engine: str = ""
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -100,8 +117,28 @@ def load_entries(text: str) -> list[Entry]:
             raise CommandImportError(f'entry {i}: needs "name" and "command"')
         cmd = item["command"]
         argv = tokenize(cmd) if isinstance(cmd, str) else [str(a) for a in cmd]
-        out.append(Entry(str(item["name"]), argv))
+        engine = item.get("engine", "")
+        if not isinstance(engine, str):
+            raise CommandImportError(f"entry {i}: 'engine' must be a string")
+        env = item.get("env") or {}
+        if not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()):
+            raise CommandImportError(f'entry {i}: "env" must be an object of string values')
+        out.append(Entry(str(item["name"]), argv, engine.strip(), dict(env)))
     return out
+
+
+def _engine_for(entry: Entry) -> Engine:
+    if entry.engine:
+        if entry.engine not in ENGINES:
+            raise ValueError(f"unknown engine '{entry.engine}' (expected {', '.join(ENGINES)})")
+        return get_engine(entry.engine)
+    base = os.path.basename(entry.argv[0]).lower() if entry.argv else ""
+    for engine in ENGINES.values():
+        for name in engine.exe_names:
+            stem_name = name.lower()[:-4] if name.lower().endswith(".exe") else name.lower()
+            if base == name.lower() or base.startswith(stem_name):
+                return engine
+    return get_engine("llamacpp")
 
 
 def _runtime_name(folder: str, taken: set[str]) -> str:
@@ -124,14 +161,39 @@ def _canon(flags: list[Flag], help_table: HelpTable) -> dict[str, str | None]:
     return {help_table.canonical(f.flag): f.value for f in flags}
 
 
+def _extract_model_flags(engine: Engine, argv: list[str], help_table: HelpTable) -> tuple[str | None, list[Flag]]:
+    """Model path and flags from a full engine command line (exe first)."""
+    if len(argv) < 2:
+        return None, []
+    if engine.id == "basalt":
+        if argv[1] != "serve":
+            raise ArgError("basalt command must start with 'serve'")
+        if len(argv) < 3:
+            return None, []
+        if not argv[2].startswith("-"):
+            flags = parse(argv[3:], help_table)
+            return argv[2], flags
+        flags = parse(argv[2:], help_table)
+        return _canon(flags, help_table).get("--model"), flags
+    if engine.id == "rustingstrata":
+        if argv[1] != "serve":
+            raise ArgError("rustingstrata command must start with 'serve'")
+        flags = parse(argv[2:], help_table)
+        return _canon(flags, help_table).get(MODEL), flags
+    flags = parse(argv[1:], help_table)
+    return _canon(flags, help_table).get(MODEL), flags
+
+
 @dataclass
 class _Parsed:
     """One command whose flags parsed and that names a model."""
 
     index: int  # position in the input; results are reported in this order
     entry: Entry
+    engine: Engine
     help_table: HelpTable
     flags: list[Flag]
+    model: str
     values: dict[str, str | None] = field(init=False)
 
     def __post_init__(self):
@@ -142,6 +204,17 @@ class _Parsed:
 
     def get(self, flag: str) -> str | None:
         return self.values.get(self.canonical(flag))
+
+
+def _managed_flags(engine: Engine) -> set[str]:
+    if engine.id == "llamacpp":
+        return set(MANAGED)
+    flags = set(engine.reserved) | set(engine.connection_flags) | {ALIAS}
+    if engine.idle_flag:
+        flags.add(engine.idle_flag)
+    for option in engine.options:
+        flags.update(option.flags)
+    return flags
 
 
 def plan(
@@ -159,9 +232,9 @@ def plan(
     changes += runtime_changes
     ignored: dict[str, int] = {}
     for p, rt in zip(parsed, runtimes, strict=True):
-        if change := _add_model_folder(s, p.get(MODEL)):
+        if change := _add_model_folder(s, p.model):
             changes.append(change)
-        connection = {p.canonical(x) for x in CONNECTION}
+        connection = {p.canonical(x) for x in p.engine.connection_flags}
         for f in p.flags:
             if p.canonical(f.flag) in connection:
                 ignored[f.flag] = ignored.get(f.flag, 0) + 1
@@ -179,15 +252,20 @@ def _parse_entries(
     errors: list[tuple[int, Result]] = []
     seen: set[tuple[str, str]] = set()
     for i, e in enumerate(entries):
-        help_table = help_for(e.argv[0]) if e.argv else HelpTable()
         try:
-            p = _Parsed(i, e, help_table, parse(e.argv[1:], help_table))
-        except ArgError as err:
+            engine = _engine_for(e)
+            help_table = help_for(e.argv[0]) if engine.id == "llamacpp" and e.argv else HelpTable()
+            model, flags = _extract_model_flags(engine, e.argv, help_table)
+        except (ArgError, ValueError) as err:
             errors.append((i, Result(e.name, Outcome.ERROR, detail=str(err))))
             continue
-        model = p.get(MODEL)
         if not model:
-            errors.append((i, Result(e.name, Outcome.ERROR, detail="no -m/--model in the command")))
+            msg = (
+                "no -m/--model in the command"
+                if engine.id == "llamacpp"
+                else f"no model in the {engine.server_label} command"
+            )
+            errors.append((i, Result(e.name, Outcome.ERROR, detail=msg)))
             continue
         if (norm(model), e.name) in seen:
             errors.append(
@@ -195,50 +273,85 @@ def _parse_entries(
             )
             continue
         seen.add((norm(model), e.name))
-        parsed.append(p)
+        parsed.append(_Parsed(i, e, engine, help_table, flags, model))
     return parsed, errors
 
 
 def _promote_shared(parsed: list[_Parsed], s: Settings) -> list[str]:
-    """With several commands, values they all share move to [global] when it doesn't set them yet:
-    unmanaged flags become global args, and cache types the global cache fields."""
+    """With several commands for one engine, values they all share move to that engine's global args
+    (and for llama.cpp the global cache fields) when it doesn't set them yet."""
     changes: list[str] = []
-    if len(parsed) < 2:
-        return changes
-    if not s.global_.args:
-        first = parsed[0]
-        managed = {p.canonical(x) for p in parsed for x in MANAGED}
-        candidates = {first.canonical(f.flag): f for f in first.flags if first.canonical(f.flag) not in managed}
-        missing = object()
-        common = [f for key, f in candidates.items() if all(p.values.get(key, missing) == f.value for p in parsed[1:])]
-        if common:
-            s.global_.args = join_flags(common)
-            changes.append(f"global args = {s.global_.args}")
-    for attr, flag in CACHE_FLAGS.items():
-        values = {p.get(flag) for p in parsed}
-        if len(values) == 1 and None not in values and not getattr(s.global_, attr):
-            setattr(s.global_, attr, values.pop())
-            changes.append(f"global {attr} = {getattr(s.global_, attr)}")
+    groups: dict[str, list[_Parsed]] = defaultdict(list)
+    for p in parsed:
+        groups[p.engine.id].append(p)
+    for engine_id, group in groups.items():
+        engine = group[0].engine
+        g = s.global_for(engine_id)
+        if g.args and (engine.profile_only_flags or engine.profile_only_prefixes):
+            try:
+                current = parse(tokenize(g.args), group[0].help_table)
+            except ArgError:
+                current = []
+            keep = [f for f in current if not engine.is_profile_only(group[0].canonical(f.flag))]
+            if len(keep) != len(current):
+                removed = [f.flag for f in current if engine.is_profile_only(group[0].canonical(f.flag))]
+                g.args = join_flags(keep)
+                changes.append(f"removed profile-only flags from global {engine_id} args: {' '.join(removed)}")
+        if len(group) < 2:
+            continue
+        if not g.args:
+            first = group[0]
+            managed = {first.canonical(x) for x in _managed_flags(first.engine)}
+            candidates = {
+                first.canonical(f.flag): f
+                for f in first.flags
+                if first.canonical(f.flag) not in managed and not first.engine.is_profile_only(first.canonical(f.flag))
+            }
+            missing = object()
+            common = [
+                f for key, f in candidates.items() if all(p.values.get(key, missing) == f.value for p in group[1:])
+            ]
+            if common:
+                g.args = join_flags(common)
+                changes.append(
+                    f"global args = {g.args}" if engine_id == "llamacpp" else f"global {engine_id} args = {g.args}"
+                )
+        if engine_id != "llamacpp":
+            continue
+        for attr, flag in CACHE_FLAGS.items():
+            values = {p.get(flag) for p in group}
+            if len(values) == 1 and None not in values and not getattr(g, attr):
+                setattr(g, attr, values.pop())
+                changes.append(f"global {attr} = {getattr(g, attr)}")
     return changes
 
 
 def _assign_runtimes(parsed: list[_Parsed], s: Settings) -> tuple[list[RuntimeEntry], list[str]]:
-    """Each command's runtime, matched by exe folder or added; the most used one becomes the default."""
+    """Each command's runtime, matched by engine and exe folder or added; the most used one per
+    engine becomes that engine's default."""
     runtimes: list[RuntimeEntry] = []
     changes: list[str] = []
-    counts: dict[str, int] = {}
+    counts: dict[tuple[str, str], int] = {}
     for p in parsed:
+        engine_id = p.engine.id
         folder = os.path.dirname(p.entry.argv[0])
-        rt = next((r for r in s.runtimes if norm(r.path) == norm(folder)), None)
+        rt = next((r for r in s.runtimes if norm(r.path) == norm(folder) and r.engine == engine_id), None)
         if rt is None:
-            rt = RuntimeEntry(_runtime_name(folder, {r.name for r in s.runtimes}), folder)
+            rt = RuntimeEntry(_runtime_name(folder, {r.name for r in s.runtimes}), folder, engine_id)
             s.runtimes.append(rt)
-            changes.append(f"+ runtime {rt.name} = {folder}")
+            changes.append(f"+ runtime {rt.name} = {folder}" + (f" ({engine_id})" if engine_id != "llamacpp" else ""))
         runtimes.append(rt)
-        counts[rt.name] = counts.get(rt.name, 0) + 1
-    if not s.default_runtime and counts:
-        s.default_runtime = max(counts, key=counts.get)
-        changes.append(f"default runtime = {s.default_runtime}")
+        counts[(engine_id, rt.name)] = counts.get((engine_id, rt.name), 0) + 1
+    for engine_id in dict.fromkeys(p.engine.id for p in parsed):
+        if s.default_runtimes.get(engine_id):
+            continue
+        candidates = {name: n for (eid, name), n in counts.items() if eid == engine_id}
+        if candidates:
+            chosen = max(candidates, key=candidates.get)
+            s.default_runtimes[engine_id] = chosen
+            changes.append(
+                f"default runtime = {chosen}" if engine_id == "llamacpp" else f"default {engine_id} runtime = {chosen}"
+            )
     return runtimes, changes
 
 
@@ -250,20 +363,21 @@ def _add_model_folder(s: Settings, model_path: str) -> str | None:
     return f"+ model folder {folder}"
 
 
+def _env_list(env: dict[str, str]) -> list[str]:
+    return [f"{key}={value}" for key, value in env.items()]
+
+
 def _import_profile(p: _Parsed, s: Settings, out: list[ModelEntry], rt: RuntimeEntry, replace: bool) -> Result:
     """This command as a profile, added to `out` unless a different profile already has its name."""
-    model_path = p.get(MODEL)
+    model_path = p.model
     model = next((m for m in out if norm(m.file) == norm(model_path)), None)
     new_model = model is None
     if new_model:
         model = ModelEntry(model_path)
-    extra, detail = _merge_sidecars(p, model)
-    prof = _build_profile(p, s, rt, extra)
+    prof = _build_profile(p, s, rt)
 
     old = model.profile(p.entry.name)
-    res = Result(
-        p.entry.name, Outcome.NEW, model=model_path, runtime=rt.name, detail="; ".join(detail), argv=p.entry.argv
-    )
+    res = Result(p.entry.name, Outcome.NEW, model=model_path, runtime=rt.name, argv=p.entry.argv)
     if old is not None:
         if old == prof:
             res.status = Outcome.UNCHANGED
@@ -286,73 +400,144 @@ def _import_profile(p: _Parsed, s: Settings, out: list[ModelEntry], rt: RuntimeE
     return res
 
 
-def _merge_sidecars(p: _Parsed, model: ModelEntry) -> tuple[list[Flag], list[str]]:
-    """Sidecar files go on the model; one that differs from the model's own stays in profile args."""
-    extra: list[Flag] = []
-    detail: list[str] = []
-    for attr, flag in SIDECAR_FLAGS.items():
-        v = p.get(flag)
-        if not v:
-            continue
-        if getattr(model, attr) and norm(getattr(model, attr)) != norm(v):
-            extra.append(Flag(flag, v))
-            detail.append(f"{attr} differs from the model's, kept in profile args")
-        else:
-            setattr(model, attr, v)
-    return extra, detail
+def _build_profile(p: _Parsed, s: Settings, rt: RuntimeEntry) -> Profile:
+    if p.engine.id == "llamacpp":
+        return _build_llama_profile(p, s, rt)
+    return _build_engine_profile(p, s, rt)
 
 
-def _build_profile(p: _Parsed, s: Settings, rt: RuntimeEntry, extra: list[Flag]) -> Profile:
+def _build_llama_profile(p: _Parsed, s: Settings, rt: RuntimeEntry) -> Profile:
     """Fields for the flags that have one; the rest are profile args, minus what global args already set."""
+    g = s.global_llamacpp
     try:
-        global_flags = _canon(parse(tokenize(s.global_.args), p.help_table), p.help_table)
+        global_flags = _canon(parse(tokenize(g.args), p.help_table), p.help_table)
     except ArgError:
         global_flags = {}
     covered = {k for k, v in global_flags.items() if k in p.values and p.values[k] == v}
     skip = {p.canonical(x) for x in (*FIELDS, *CONNECTION)} | covered
     if p.canonical(SLEEP_IDLE_SECONDS) in p.values:
         skip.add(p.canonical(SLEEP_IDLE_SECONDS))
-    rest = [f for f in p.flags if p.canonical(f.flag) not in skip] + extra
-    model_path = p.get(MODEL)
+    rest = [f for f in p.flags if p.canonical(f.flag) not in skip]
     alias = p.get(ALIAS) or ""
     ctx = p.get(CTX_SIZE)
-    prof = Profile(
-        name=p.entry.name,
-        alias="" if alias == launch.stem(model_path) else alias,
-        ctx_size=int(ctx) if ctx and ctx.isdigit() else 0,
-        **{
-            attr: "" if p.get(flag) in (None, getattr(s.global_, attr)) else p.get(flag)
-            for attr, flag in CACHE_FLAGS.items()
-        },
-        draft="" if p.canonical(DRAFT_MODEL) in covered else (p.get(DRAFT_MODEL) or ""),
-        lora="" if p.canonical(LORA) in covered else (p.get(LORA) or ""),
-        args=join_flags(rest),
-        unset=sorted(k for k in global_flags if k not in p.values),
-        runtime="" if rt.name == s.default_runtime else rt.name,
-    )
     sleep = p.get(SLEEP_IDLE_SECONDS)
+    idle_mode, idle_seconds = "", 0
     if sleep and sleep.lstrip("-").isdigit():
         if int(sleep) <= 0:
-            prof.idle_mode = IdleMode.OFF.value
-        elif not (s.global_.idle_mode == IdleMode.SLEEP and s.global_.idle_seconds == int(sleep)):
-            prof.idle_mode, prof.idle_seconds = IdleMode.SLEEP.value, int(sleep)
+            idle_mode = IdleMode.OFF.value
+        elif not (g.idle_mode == IdleMode.SLEEP and g.idle_seconds == int(sleep)):
+            idle_mode, idle_seconds = IdleMode.SLEEP.value, int(sleep)
+    opts = LlamaOptions(
+        ctx_size=int(ctx) if ctx and ctx.isdigit() else 0,
+        **{attr: "" if p.get(flag) in (None, getattr(g, attr)) else p.get(flag) for attr, flag in CACHE_FLAGS.items()},
+        mmproj=p.get(MMPROJ) or "",
+        draft="" if p.canonical(DRAFT_MODEL) in covered else (p.get(DRAFT_MODEL) or ""),
+        lora="" if p.canonical(LORA) in covered else (p.get(LORA) or ""),
+        idle_mode=idle_mode,
+        idle_seconds=idle_seconds,
+    )
+    return Profile(
+        name=p.entry.name,
+        engine="llamacpp",
+        alias="" if alias == launch.stem(p.model) else alias,
+        args=join_flags(rest),
+        unset=sorted(k for k in global_flags if k not in p.values),
+        env=_env_list(p.entry.env),
+        runtime="" if rt.name == s.default_runtimes.get("llamacpp") else rt.name,
+        llamacpp=opts,
+    )
+
+
+def _build_engine_profile(p: _Parsed, s: Settings, rt: RuntimeEntry) -> Profile:
+    """Basalt and rustingstrata: fill the engine's option fields, keep the rest as args."""
+    engine, engine_id = p.engine, p.engine.id
+    g = s.global_for(engine_id)
+    try:
+        global_flags = _canon(parse(tokenize(g.args), p.help_table), p.help_table)
+    except ArgError:
+        global_flags = {}
+    global_flags = {k: v for k, v in global_flags.items() if not engine.is_profile_only(k)}
+    opts = PROFILE_OPTIONS[engine_id]()
+    skip: set[str] = set()
+    for flag in (*engine.connection_flags, *engine.reserved, ALIAS):
+        skip.add(p.canonical(flag))
+    for option in engine.options:
+        if option.semantic in ("idle_mode", "idle_seconds") or not option.flags:
+            continue
+        value = p.get(option.flags[0])
+        if value is None:
+            continue
+        if option.kind == "int":
+            if not value.lstrip("-").isdigit():
+                continue
+            setattr(opts, option.key, int(value))
+        else:
+            setattr(opts, option.key, value)
+        skip.add(p.canonical(option.flags[0]))
+    if engine.idle_flag:
+        idle_value = p.get(engine.idle_flag)
+        if idle_value is not None:
+            skip.add(p.canonical(engine.idle_flag))
+            if idle_value.lstrip("-").isdigit():
+                n = int(idle_value)
+                if n <= 0:
+                    opts.idle_mode, opts.idle_seconds = IdleMode.OFF.value, 0
+                elif not (g.idle_mode == IdleMode.UNLOAD and g.idle_seconds == n):
+                    opts.idle_mode, opts.idle_seconds = IdleMode.UNLOAD.value, n
+    covered = {k for k, v in global_flags.items() if k in p.values and p.values[k] == v}
+    skip |= covered
+    rest = [f for f in p.flags if p.canonical(f.flag) not in skip]
+    alias = p.get(ALIAS) or ""
+    prof = Profile(
+        name=p.entry.name,
+        engine=engine_id,
+        alias="" if alias == launch.stem(p.model) else alias,
+        args=join_flags(rest),
+        unset=sorted(k for k in global_flags if k not in p.values),
+        env=_env_list(p.entry.env),
+        runtime="" if rt.name == s.default_runtimes.get(engine_id) else rt.name,
+    )
+    setattr(prof, engine_id, opts)
     return prof
 
 
 def _check_exact(r: Result, s: Settings) -> None:
     """Does the imported profile rebuild the same flags as the original command?"""
-    help_table = r.help_table
+    assert r.profile is not None and r.model_entry is not None
+    engine = get_engine(r.profile.engine)
+    help_table = r.help_table or HelpTable()
     probe = copy.deepcopy(s)
-    probe.global_.idle_mode = IdleMode.OFF.value
-    spec = launch.build(probe, r.model_entry, r.profile, Runtime("x", "x", command_prefix=["x"]), help_table)
-    ignore = {help_table.canonical(x) for x in _IGNORED_IN_COMPARE}
+    probe.global_for(engine.id).idle_mode = IdleMode.OFF.value
+    spec = launch.build(
+        probe,
+        r.model_entry,
+        r.profile,
+        Runtime("x", "x", command_prefix=["x"], engine=engine.id),
+        help_table,
+    )
     try:
-        built = {k: v for k, v in _canon(parse(spec.argv[1:], help_table), help_table).items() if k not in ignore}
+        if engine.id == "llamacpp":
+            built_flags = parse(spec.argv[1:], help_table)
+            built_model = r.model
+            ignore = {help_table.canonical(x) for x in _IGNORED_IN_COMPARE}
+        else:
+            built_model, built_flags = _extract_model_flags(engine, spec.argv, help_table)
+            ignore = {help_table.canonical(x) for x in (*engine.connection_flags, engine.idle_flag) if x}
+            if built_model != r.model:
+                r.exact = False
+                return
     except ArgError:
         r.exact = False
         return
+    built = {k: v for k, v in _canon(built_flags, help_table).items() if k not in ignore}
     source = {k: v for k, v in _canon(r.flags, help_table).items() if k not in ignore}
-    source.setdefault(help_table.canonical(ALIAS), launch.stem(source[help_table.canonical(MODEL)]))
+    alias_key = help_table.canonical(ALIAS)
+    if engine.id == "llamacpp":
+        model_key = help_table.canonical(MODEL)
+        if model_key in source:
+            source.setdefault(alias_key, launch.stem(str(source[model_key])))
+    else:
+        source.setdefault(alias_key, launch.stem(r.model))
     r.exact = built == source
 
 
@@ -409,7 +594,7 @@ def main(argv=None) -> int:
     probe = RuntimeProbe()
 
     def help_for(exe: str) -> HelpTable:
-        rt = Runtime("import", os.path.dirname(exe))
+        rt = Runtime("import", os.path.dirname(exe), engine="llamacpp")
         try:
             return probe.info(rt).help_table
         except RuntimeError as e:

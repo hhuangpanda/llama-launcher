@@ -1,7 +1,7 @@
 # llama-launcher <img src="https://raw.githubusercontent.com/hhuangpanda/llama-launcher/main/docs/images/logo.png" alt="" width="40" align="right">
 
-Windows tray app that runs local GGUF models through llama-server, one at a time,
-with per-model launch profiles and your own llama.cpp builds.
+Windows tray app that runs local models through llama.cpp, basalt, or rustingstrata, one at a time,
+with per-profile launch settings and your own engine builds.
 
 ## Install
 
@@ -16,8 +16,8 @@ Or with pip: `pip install llama-launcher`, then run `llama-launcher`.
 ## Requirements
 
 - Windows 10 or later; Python 3.13 only for pip or running from source.
-- A llama.cpp `llama-server` build (a release zip or your own); the app does not ship one.
-- GGUF models.
+- At least one engine build (the app does not ship one): llama.cpp `llama-server.exe` (with `.gguf` models),
+  `basalt.exe` (`.basalt` model packs), or `rustingstrata` (`.gguf` models).
 
 ## Run
 
@@ -43,8 +43,13 @@ Settings, profiles and logs live in `%LOCALAPPDATA%\llama-launcher\`
 
 ## Concepts
 
-- **Runtime**: a folder with `llama-server.exe` and its DLLs (a release zip or your own build).
-  One is the default; a profile can pick another.
+- **Engine**: one of `llamacpp`, `basalt`, or `rustingstrata`. Each profile chooses its engine;
+  a profile's engine decides its options, flags, and model file type.
+- **Runtime**: a folder with an engine executable (`llama-server.exe`, `basalt.exe`, or `rustingstrata`).
+  Runtimes belong to an engine, and each engine has its own default runtime.
+- **Global settings**: engine-scoped. `[global.llamacpp]`, `[global.basalt]`, and `[global.rustingstrata]`
+  each hold that engine's `idle_mode`, `idle_seconds`, `args`, and (for llama.cpp) cache options.
+  There are no shared global flags; a profile inherits only from its own engine's global block.
 - **Model folders**: scanned recursively.
   GGUF headers decide what each file is:
   models,
@@ -58,19 +63,20 @@ Settings, profiles and logs live in `%LOCALAPPDATA%\llama-launcher\`
   limited to the type the profile's draft file needs (`draft-mtp`, `draft-dflash` or `draft-simple`).
   Auto passes no `--spec-type` so llama-server picks it from the draft (DFlash drafts only;
   MTP heads need `draft-mtp` set or llama-server crashes).
-- **Profile**: one way to launch a model.
-  A model can have several.
+- **Profile**: one way to launch a model, including its engine and engine-specific options
+  (`[models.profiles.llamacpp]`, `.basalt`, or `.rustingstrata`; hidden blocks of other engines are kept).
+  A model can have several profiles, even across engines (a `.gguf` can run on llama.cpp and rustingstrata).
   Every scanned model has an implicit `default_profile` until you save one.
 - **Flags** are layered, later wins per flag
   (aliases like `-c`/`--ctx-size` and `--x`/`--no-x` count as one flag):
-  model fields, global K/V and idle, global args, profile `unset`, profile fields, profile args,
+  the engine's global options and args, profile `unset`, profile options, profile args,
   then the context picked in the tray.
-  `--host`, `--port`, `--api-key` and `--model` are managed by the app.
-  Flags the selected build doesn't know are rejected before launch.
-- **Idle**: `sleep` passes `--sleep-idle-seconds` (VRAM freed, next request reloads),
-  `stop` ends the process once llama-server reports it is asleep,
-  `off` keeps the model loaded.
-  On b10519 and later the app also passes `--metrics`,
+  Listen address, port, API key, model, and alias are managed by the app.
+  For llama.cpp, flags the selected build doesn't know are rejected before launch.
+- **Idle**, per engine: llama.cpp `sleep` passes `--sleep-idle-seconds` (VRAM freed, next request reloads),
+  `stop` ends the process once llama-server reports it is asleep, and `off` keeps the model loaded;
+  basalt `unload` passes `--idle-unload`, rustingstrata `unload` passes `--auto-unload`.
+  On b10519 and later llama.cpp also gets `--metrics`,
   so the tray can show "Running (idle)" when no request is in progress.
 
 ## Files
@@ -85,6 +91,14 @@ Saving leaves all of these in the file as they are.
 Logs: `logs\server.log` (current or last server run, with the full command line)
 and `server.prev.log`, `app.log` and `app.prev.log`.
 Settings > General > View server log shows `server.log` live while the window is open.
+
+Config files use `schema = 2`. Older schema-1 files are migrated once before the first load
+(originals kept as `*.v1.bak`). To preview or run the migration by hand:
+
+```powershell
+.venv\Scripts\python.exe -m llama_launcher.migrate            # dry run
+.venv\Scripts\python.exe -m llama_launcher.migrate --write    # apply
+```
 
 ## Importing existing launch commands
 

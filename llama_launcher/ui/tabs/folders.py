@@ -43,7 +43,7 @@ class FoldersTab(SettingsTab):
     def __init__(self, owner):
         super().__init__(owner)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Folders scanned (recursively) for .gguf files. Nothing is copied or moved."))
+        lay.addWidget(QLabel("Folders scanned (recursively) for .gguf and .basalt files. Nothing is copied or moved."))
         self.folder_list = QListWidget()
         self.folder_list.setMaximumHeight(110)
         lay.addWidget(self.folder_list)

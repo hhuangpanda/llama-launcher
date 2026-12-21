@@ -15,6 +15,7 @@ from llama_launcher.paths import norm
 from llama_launcher.server_flags import DRAFT_DFLASH, DRAFT_MTP, DRAFT_SIMPLE
 
 _SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+MODEL_EXTENSIONS = (".gguf", ".basalt")
 _DRAFT_PREFIXES = ("mtp-", "dspark-", "dflash-")
 _INFO_FIELDS = {f.name for f in fields(GGUFInfo)}  # a cached entry missing one is re-read
 
@@ -43,7 +44,12 @@ class FileEntry:
     def stem(self) -> str:
         name = os.path.basename(self.path)
         m = _SHARD_RE.search(name)
-        return name[: m.start()] if m else name[: -len(".gguf")]
+        if m:
+            return name[: m.start()]
+        for ext in MODEL_EXTENSIONS:
+            if name.lower().endswith(ext):
+                return name[: -len(ext)]
+        return name
 
 
 @dataclass
@@ -103,7 +109,7 @@ class InfoCache:
 
 
 def _walk(root: str):
-    """Yield .gguf file paths under root; directory reparse points (junctions, links) are not followed."""
+    """Yield model file paths under root; directory reparse points (junctions, links) are not followed."""
     stack = [root]
     while stack:
         d = stack.pop()
@@ -118,7 +124,7 @@ def _walk(root: str):
                     attrs = e.stat(follow_symlinks=False).st_file_attributes
                     if not attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                         stack.append(e.path)
-                elif e.name.lower().endswith(".gguf") and e.is_file():
+                elif e.name.lower().endswith(MODEL_EXTENSIONS) and e.is_file():
                     yield e.path
             except OSError:
                 continue
@@ -136,6 +142,9 @@ def scan(folders: list[str], cache: InfoCache | None = None) -> list[FileEntry]:
             if key in seen:
                 continue
             seen.add(key)
+            if not path.lower().endswith(".gguf"):
+                out.append(FileEntry(path, Kind.MODEL))
+                continue
             m = _SHARD_RE.search(os.path.basename(path))
             if m and m.group(1) != "00001":
                 continue

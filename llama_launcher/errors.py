@@ -28,7 +28,7 @@ _RULES = [
     (
         "unknown_argument",
         re.compile(r"(?:invalid|unknown) argument: (\S+)"),
-        lambda m: f"llama-server rejected the argument {m.group(1)}",
+        lambda m: f"rejected the argument {m.group(1)}",
     ),
     ("file_not_found", re.compile(r"failed to open GGUF file '([^']+)'"), lambda m: f"file not found: {m.group(1)}"),
     (
@@ -59,22 +59,25 @@ _RULES = [
 ]
 
 
-def classify(exit_code: int | None, lines: list[str]) -> Failure:
+def classify(exit_code: int | None, lines: list[str], server_label: str = "llama-server") -> Failure:
     text = "\n".join(lines)
     for kind, rx, fmt in _RULES:
         m = rx.search(text)
         if m:
-            return Failure(kind, fmt(m))
+            msg = fmt(m)
+            if kind == "unknown_argument":
+                msg = f"{server_label} {msg}"
+            return Failure(kind, msg)
     code = (exit_code or 0) & 0xFFFFFFFF
     errs = _error_lines(lines)
     last = errs[-1] if errs else ""
     if code in CRASH_CODES:
-        msg = f"llama-server crashed ({CRASH_CODES[code]}, 0x{code:08X})"
+        msg = f"{server_label} crashed ({CRASH_CODES[code]}, 0x{code:08X})"
         return Failure("crash", msg + (f": {last}" if last else ""))
     tail = errs[-5:] if errs else [strip(line) for line in lines if line.strip()][-5:]
     hexcode = f" (0x{code:08X})" if code > 255 else ""
     return Failure(
-        "other", f"llama-server exited with code {exit_code}{hexcode}" + ("\n" + "\n".join(tail) if tail else "")
+        "other", f"{server_label} exited with code {exit_code}{hexcode}" + ("\n" + "\n".join(tail) if tail else "")
     )
 
 

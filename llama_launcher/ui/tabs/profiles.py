@@ -5,7 +5,17 @@ from __future__ import annotations
 import copy
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from llama_launcher import paths
 from llama_launcher.config import ModelEntry, Profile
@@ -44,8 +54,12 @@ class ProfilesTab(SettingsTab):
         ll.addLayout(row)
         self.editor = ProfileEditor()
         self.editor.edited.connect(self._edited)
+        self.editor_scroll = QScrollArea()
+        self.editor_scroll.setWidgetResizable(True)
+        self.editor_scroll.setFrameShape(QFrame.NoFrame)
+        self.editor_scroll.setWidget(self.editor)
         split.addWidget(left)
-        split.addWidget(self.editor)
+        split.addWidget(self.editor_scroll)
         split.setSizes([330, 770])
         QVBoxLayout(self).addWidget(split)
 

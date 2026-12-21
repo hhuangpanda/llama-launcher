@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from llama_launcher.config import Config, ConfigError, ModelEntry, Profile, RuntimeEntry
+from llama_launcher.config import Config, ConfigError, LlamaOptions, ModelEntry, Profile, RuntimeEntry
 
 
 @pytest.fixture
@@ -13,13 +13,18 @@ def cfg(tmp_path):
 
 
 def test_defaults_created(cfg):
-    assert cfg.settings.port == 9931 and cfg.settings.global_.idle_mode == "sleep"
+    assert cfg.settings.port == 9931 and cfg.settings.global_llamacpp.idle_mode == "sleep"
+    assert cfg.settings.global_basalt.idle_mode == "unload" and cfg.settings.global_rustingstrata.idle_mode == "unload"
     assert cfg.settings_path.exists() and cfg.profiles_path.exists()
 
 
 # F1
 def test_edit_preserves_comments_and_other_content(cfg):
-    cfg.models.append(ModelEntry(r"C:\m\a.gguf", profiles=[Profile("x", ctx_size=4096), Profile("y", args="--temp 1")]))
+    cfg.models.append(
+        ModelEntry(
+            r"C:\m\a.gguf", profiles=[Profile("x", llamacpp=LlamaOptions(ctx_size=4096)), Profile("y", args="--temp 1")]
+        )
+    )
     cfg.save_profiles()
     text = cfg.profiles_path.read_text().replace("ctx_size = 4096", "ctx_size = 4096  # measured")
     text = "# my header\n" + text
@@ -38,7 +43,7 @@ def test_ctx_written_once_per_profile(cfg):
     cfg.save_profiles()
     for value in (8192, 16384):  # editor save, then quick picker "save as default"
         cfg.load()
-        cfg.models[0].profile("a").ctx_size = value
+        cfg.models[0].profile("a").llamacpp.ctx_size = value
         cfg.save_profiles()
     out = cfg.profiles_path.read_text()
     assert out.count("ctx_size") == 1 and "ctx_size = 16384" in out
@@ -53,16 +58,16 @@ def test_repeated_saves_are_stable(cfg):
     sizes = set()
     for i in range(4):
         cfg.load()
-        cfg.models[0].profiles[0].ctx_size = 1000 + i
+        cfg.models[0].profiles[0].llamacpp.ctx_size = 1000 + i
         cfg.save_profiles()
         sizes.add(len(cfg.profiles_path.read_text()))
     assert len(sizes) == 1
 
 
 def test_default_values_are_dropped(cfg):
-    cfg.models.append(ModelEntry(r"C:\m\a.gguf", profiles=[Profile("a", ctx_size=100)]))
+    cfg.models.append(ModelEntry(r"C:\m\a.gguf", profiles=[Profile("a", llamacpp=LlamaOptions(ctx_size=100))]))
     cfg.save_profiles()
-    cfg.models[0].profiles[0].ctx_size = 0
+    cfg.models[0].profiles[0].llamacpp.ctx_size = 0
     cfg.save_profiles()
     assert "ctx_size" not in cfg.profiles_path.read_text()
 
@@ -110,25 +115,43 @@ def test_bad_settings_entries_skipped(cfg, text, msg, check):
 # F8: a bad value in a model or profile blocks only that entry, and saving keeps the value
 def test_bad_profile_value_blocks_that_profile_only(cfg):
     cfg.profiles_path.write_text(
-        "[[models]]\nfile = 'a'\n"
-        "[[models.profiles]]\nname = 'bad'\nctx_size = 'big'\nidle_mode = 'nap'\n"
-        "[[models.profiles]]\nname = 'ok'\nctx_size = 4096\n"
-        "[[models]]\nfile = 'b'\ndraft = 5\n[[models.profiles]]\nname = 'p'\n"
+        """schema = 2
+[[models]]
+file = 'a'
+[[models.profiles]]
+name = 'bad'
+engine = 'llamacpp'
+[models.profiles.llamacpp]
+ctx_size = 'big'
+idle_mode = 'nap'
+[[models.profiles]]
+name = 'ok'
+[models.profiles.llamacpp]
+ctx_size = 4096
+[[models]]
+file = 'b'
+[[models.profiles]]
+name = 'p'
+[models.profiles.llamacpp]
+ctx_size = 'nope'
+"""
     )
     cfg.load()
     a, b = cfg.models
     bad, ok = a.profiles
-    assert set(bad.invalid) == {"ctx_size", "idle_mode"} and bad.ctx_size == 0 and bad.idle_mode == ""
-    assert not ok.invalid and ok.ctx_size == 4096
-    assert set(b.invalid) == {"draft"} and len(cfg.problems) == 3
+    assert set(bad.llamacpp.invalid) == {"ctx_size", "idle_mode"} and bad.llamacpp.ctx_size == 0
+    assert not ok.invalid and not ok.llamacpp.invalid and ok.llamacpp.ctx_size == 4096
+    assert set(b.profiles[0].llamacpp.invalid) == {"ctx_size"}
     assert all("can't launch until it's fixed" in p for p in cfg.problems)
-    ok.ctx_size = 8192
-    b.mmproj = "m"
+    del ok.llamacpp.invalid
+    ok.llamacpp.ctx_size = 8192
     cfg.models[0].profiles.append(Profile("new"))  # changes the shape: tables are rebuilt
     cfg.save_profiles()
     text = cfg.profiles_path.read_text()
-    assert "ctx_size = 'big'" in text and "idle_mode = 'nap'" in text and "draft = 5" in text
-    assert "ctx_size = 8192" in text and "mmproj = " in text
+    assert "ctx_size = 'big'" in text and "idle_mode = 'nap'" in text and "ctx_size = 'nope'" in text
+    assert "ctx_size = 8192" in text
+    cfg.load()
+    assert cfg.models[0].profile("ok").llamacpp.ctx_size == 8192
 
 
 def test_model_level_draft_moves_to_its_profiles(cfg):
@@ -139,23 +162,23 @@ def test_model_level_draft_moves_to_its_profiles(cfg):
     )
     cfg.load()
     m = cfg.models[0]
-    assert [p.draft for p in m.profiles] == ["d.gguf", "other.gguf"] and not m.draft and not cfg.problems
+    assert [p.llamacpp.draft for p in m.profiles] == ["d.gguf", "other.gguf"] and not cfg.problems
     cfg.save_profiles()
     text = cfg.profiles_path.read_text()
     assert text.count("draft = ") == 2 and "d.gguf" in text.split("[[models.profiles]]")[1]
     cfg.load()
-    assert [p.draft for p in cfg.models[0].profiles] == ["d.gguf", "other.gguf"]
+    assert [p.llamacpp.draft for p in cfg.models[0].profiles] == ["d.gguf", "other.gguf"]
 
 
 def test_editing_an_invalid_value_replaces_it(cfg):
     cfg.profiles_path.write_text("[[models]]\nfile = 'a'\n[[models.profiles]]\nname = 'p'\nctx_size = 'big'\n")
     cfg.load()
     p = cfg.models[0].profiles[0]
-    del p.invalid["ctx_size"]  # what the editor does when the field is set
-    p.ctx_size = 2048
+    del p.llamacpp.invalid["ctx_size"]  # what the editor does when the field is set
+    p.llamacpp.ctx_size = 2048
     cfg.save_profiles()
     cfg.load()
-    assert cfg.models[0].profiles[0].ctx_size == 2048 and not cfg.problems
+    assert cfg.models[0].profiles[0].llamacpp.ctx_size == 2048 and not cfg.problems
 
 
 @pytest.mark.parametrize(
@@ -236,10 +259,12 @@ def test_runtimes_round_trip(cfg):
 
 
 def test_profile_rename_and_delete(cfg):
-    cfg.models.append(ModelEntry(r"C:\m\a.gguf", profiles=[Profile("a", ctx_size=1), Profile("b")]))
+    cfg.models.append(
+        ModelEntry(r"C:\m\a.gguf", profiles=[Profile("a", llamacpp=LlamaOptions(ctx_size=1)), Profile("b")])
+    )
     cfg.save_profiles()
     cfg.models[0].profiles[0].name = "renamed"
     del cfg.models[0].profiles[1]
     cfg.save_profiles()
     cfg.load()
-    assert [(p.name, p.ctx_size) for p in cfg.models[0].profiles] == [("renamed", 1)]
+    assert [(p.name, p.llamacpp.ctx_size) for p in cfg.models[0].profiles] == [("renamed", 1)]

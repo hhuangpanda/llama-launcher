@@ -19,6 +19,7 @@ from pathlib import Path
 from llama_launcher import errors
 from llama_launcher.args import format_argv
 from llama_launcher.config import IdleMode
+from llama_launcher.engines import get_engine
 from llama_launcher.launch import LaunchSpec, Level, connect_host, listen_hosts
 from llama_launcher.logs import rotate
 from llama_launcher.server_flags import METRICS
@@ -188,13 +189,14 @@ class ServerManager:
         self._stop_proc("replaced")
         if gen != self._gen:
             return
+        engine = get_engine(spec.engine)
         if port_in_use(spec.host, spec.port):
             self._set(
                 gen,
                 state=State.EXTERNAL,
                 spec=None,
                 pid=None,
-                external_ids=self._external_ids(spec.connect_host, spec.port, spec.env.get("LLAMA_API_KEY", "")),
+                external_ids=self._external_ids(spec.connect_host, spec.port, spec.api_key),
                 message=f"port {spec.port} is already in use by another program",
             )
             return
@@ -202,11 +204,21 @@ class ServerManager:
         if note:
             log.warning(note)
         _clear_dir(self.cwd_dir)
+        env = dict(spec.env)
+        if engine.uses_scratch:
+            scratch = str(self.cwd_dir)
+            env.update({"TMPDIR": scratch, "TEMP": scratch, "TMP": scratch})
+        argv = list(spec.argv)
+        if spec.key_file_flag and spec.api_key:
+            key_path = self.cwd_dir / "api-key.txt"
+            key_path.write_text(spec.api_key + "\n", encoding="utf-8")
+            argv += [spec.key_file_flag, str(key_path)]
         version = spec.version.label() if spec.version else "unknown"
         rt = f"{spec.runtime.name} ({version}) {spec.runtime.exe}" if spec.runtime else "?"
         header = (
             f"# llama-launcher server run\n# started: {datetime.now():%Y-%m-%d %H:%M:%S}\n"
-            f"# profile: {spec.title}\n# runtime: {rt}\n# idle: {spec.idle_mode} {spec.idle_seconds}s\n"
+            f"# profile: {spec.title}\n# engine: {engine.label}\n# runtime: {rt}\n"
+            f"# idle: {spec.idle_mode} {spec.idle_seconds}s\n"
             f"# argv: {format_argv(spec.argv)}\n# ---\n"
         )
         self.server_log.write_text(header, encoding="utf-8")
@@ -223,16 +235,16 @@ class ServerManager:
         try:
             with open(self.server_log, "ab") as fh:
                 proc = subprocess.Popen(
-                    spec.argv,
+                    argv,
                     cwd=self.cwd_dir,
-                    env=spec.env,
+                    env=env,
                     stdout=fh,
                     stderr=subprocess.STDOUT,
                     stdin=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
         except OSError as e:
-            self._set(gen, state=State.FAILED, message=f"couldn't start llama-server: {e}", pid=None)
+            self._set(gen, state=State.FAILED, message=f"couldn't start {engine.server_label}: {e}", pid=None)
             return
         if not job().assign(proc._handle):
             log.warning("couldn't assign pid %s to the kill-on-close job", proc.pid)
@@ -251,10 +263,10 @@ class ServerManager:
             if gen != self._gen:
                 return
             if proc.poll() is not None:
-                self._finish_failed(gen, proc)
+                self._finish_failed(gen, proc, spec)
                 return
             try:
-                if http_json(f"{spec.base_url}/health", timeout=1)[0] == 200:
+                if http_json(f"{spec.base_url}{get_engine(spec.engine).health_path}", timeout=1)[0] == 200:
                     self._set(gen, state=State.RUNNING, message="")
                     self._monitor(gen, spec, proc)
                     return
@@ -267,35 +279,38 @@ class ServerManager:
                 gen,
                 state=State.FAILED,
                 pid=None,
-                message=f"llama-server didn't become ready within {int(self.ready_timeout)}s",
+                message=f"{get_engine(spec.engine).server_label} didn't become ready within {int(self.ready_timeout)}s",
             )
 
-    def _finish_failed(self, gen: int, proc: subprocess.Popen) -> None:
+    def _finish_failed(self, gen: int, proc: subprocess.Popen, spec: LaunchSpec) -> None:
         code = proc.returncode
         self._footer(f"exited with code {code}")
         with self._lock:
             if self._proc is proc:
                 self._proc = None
-        failure = errors.classify(code, errors.tail(self.server_log))
+        engine = get_engine(spec.engine)
+        failure = errors.classify(code, errors.tail(self.server_log), engine.server_label)
         _clear_dir(self.cwd_dir)
         self._set(gen, state=State.FAILED, pid=None, message=failure.message)
 
     def _monitor(self, gen: int, spec: LaunchSpec, proc: subprocess.Popen) -> None:
-        key = spec.env.get("LLAMA_API_KEY", "")
-        metrics = METRICS in spec.argv
+        engine = get_engine(spec.engine)
+        key = spec.api_key
+        metrics = engine.supports_metrics and METRICS in spec.argv
+        props = engine.supports_props
         next_props = 0.0
         while gen == self._gen:
             if proc.poll() is not None:
                 if gen == self._gen:
-                    self._finish_failed(gen, proc)
+                    self._finish_failed(gen, proc, spec)
                 return
             now = time.monotonic()
-            if now >= next_props and (spec.idle_mode != IdleMode.OFF or self.status.n_ctx is None):
+            if props and now >= next_props and (spec.idle_mode != IdleMode.OFF or self.status.n_ctx is None):
                 next_props = now + self.idle_poll
                 try:
-                    props = http_json(f"{spec.base_url}/props", key)[1]
-                    sleeping = bool(props.get("is_sleeping"))
-                    n_ctx = (props.get("default_generation_settings") or {}).get("n_ctx")
+                    data = http_json(f"{spec.base_url}/props", key)[1]
+                    sleeping = bool(data.get("is_sleeping"))
+                    n_ctx = (data.get("default_generation_settings") or {}).get("n_ctx")
                 except (OSError, ValueError, AttributeError):
                     sleeping, n_ctx = None, None
                 if isinstance(n_ctx, int) and n_ctx > 0 and not sleeping and n_ctx != self.status.n_ctx:

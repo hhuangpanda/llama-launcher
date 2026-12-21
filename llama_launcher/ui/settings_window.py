@@ -26,7 +26,8 @@ class SettingsWindow(QWidget):
         self.c = controller
         self.setWindowTitle(TITLE)
         self.setWindowIcon(app_icon())
-        self.resize(1100, min(920, self.screen().availableGeometry().height() - 60))
+        available = self.screen().availableGeometry().height()
+        self.resize(1100, min(760, max(520, available - 60)))
         self.dirty = False
         self.loading = False
         self.settings = copy.deepcopy(controller.settings)

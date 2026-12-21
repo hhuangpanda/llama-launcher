@@ -9,7 +9,7 @@ import pytest
 from helpers import FIXTURES, PYTHON, free_port, pid_alive, spec, wait_for
 
 from llama_launcher import server
-from llama_launcher.config import GlobalOptions, Profile, Settings
+from llama_launcher.config import LlamaGlobalOptions, Profile, Settings
 from llama_launcher.paths import read_text
 from llama_launcher.server import ServerManager, State, http_json
 
@@ -195,11 +195,11 @@ def test_profile_change_marks_stale_and_restart_applies(mgr, tmp_path):
 
 # P8
 def test_settings_change_while_stopped_used_on_next_start(mgr, tmp_path):
-    s1 = Settings(global_=GlobalOptions(idle_mode="off", args="--temp 1.0"))
+    s1 = Settings(global_llamacpp=LlamaGlobalOptions(idle_mode="off", args="--temp 1.0"))
     mgr.start(spec(tmp_path, settings=s1))
     assert running(mgr)
     mgr.stop()
-    s2 = Settings(global_=GlobalOptions(idle_mode="off", args="--temp 0.2"))
+    s2 = Settings(global_llamacpp=LlamaGlobalOptions(idle_mode="off", args="--temp 0.2"))
     mgr.start(spec(tmp_path, settings=s2))
     assert running(mgr)
     assert "--temp 0.2" in (tmp_path / "logs" / "server.log").read_text()
@@ -207,7 +207,7 @@ def test_settings_change_while_stopped_used_on_next_start(mgr, tmp_path):
 
 # P9
 def test_stop_mode_idle(mgr, tmp_path):
-    s = Settings(global_=GlobalOptions(idle_mode="stop", idle_seconds=1))
+    s = Settings(global_llamacpp=LlamaGlobalOptions(idle_mode="stop", idle_seconds=1))
     mgr.start(spec(tmp_path, settings=s))
     assert running(mgr)
     pid = mgr.status.pid
@@ -225,7 +225,7 @@ def _chat(s):
 
 # P10
 def test_stop_mode_activity_keeps_running(mgr, tmp_path):
-    s = spec(tmp_path, settings=Settings(global_=GlobalOptions(idle_mode="stop", idle_seconds=1)))
+    s = spec(tmp_path, settings=Settings(global_llamacpp=LlamaGlobalOptions(idle_mode="stop", idle_seconds=1)))
     mgr.start(s)
     assert running(mgr)
     end = time.monotonic() + 2.5
@@ -237,7 +237,7 @@ def test_stop_mode_activity_keeps_running(mgr, tmp_path):
 
 # P11
 def test_sleep_mode_tracks_sleep_and_wake(mgr, tmp_path):
-    s = spec(tmp_path, settings=Settings(global_=GlobalOptions(idle_mode="sleep", idle_seconds=1)))
+    s = spec(tmp_path, settings=Settings(global_llamacpp=LlamaGlobalOptions(idle_mode="sleep", idle_seconds=1)))
     mgr.start(s)
     assert running(mgr)
     assert wait_for(lambda: mgr.status.state is State.SLEEPING, 10)
@@ -275,7 +275,10 @@ def test_quit_while_starting(mgr, tmp_path):
 # P13
 def test_api_key_in_env_only(mgr, tmp_path):
     s = spec(
-        tmp_path, settings=Settings(api_key="sekrit-dummy", global_=GlobalOptions(idle_mode="sleep", idle_seconds=60))
+        tmp_path,
+        settings=Settings(
+            api_key="sekrit-dummy", global_llamacpp=LlamaGlobalOptions(idle_mode="sleep", idle_seconds=60)
+        ),
     )
     mgr.start(s)
     assert running(mgr)
@@ -286,7 +289,7 @@ def test_api_key_in_env_only(mgr, tmp_path):
 
 # P14
 def test_listen_all(mgr, tmp_path):
-    s = spec(tmp_path, settings=Settings(listen="0.0.0.0", global_=GlobalOptions(idle_mode="off")))
+    s = spec(tmp_path, settings=Settings(listen="0.0.0.0", global_llamacpp=LlamaGlobalOptions(idle_mode="off")))
     mgr.start(s)
     assert running(mgr)
     assert _health(s.port)

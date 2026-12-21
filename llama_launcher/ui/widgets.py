@@ -15,6 +15,17 @@ IDLE_HELP = (
     "<b>stop</b>: after the idle time, the server process is ended. Start it again from the tray.<br><br>"
     "<b>off</b>: the model stays loaded until you stop it."
 )
+UNLOAD_HELP = (
+    "<b>unload</b>: after the idle time, the engine unloads the model and frees its memory but keeps running. "
+    "The next request reloads it automatically.<br><br>"
+    "<b>off</b>: the model stays loaded until you stop it."
+)
+
+
+def idle_help(engine: str) -> str:
+    return IDLE_HELP if engine == "llamacpp" else UNLOAD_HELP
+
+
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 
@@ -56,7 +67,7 @@ def info_button(parent: QWidget, title: str, html: str) -> QToolButton:
     b.setText("?")
     tip = f"<div style='width:420px'>{html}</div>"
     b.setToolTip(tip)
-    b.clicked.connect(lambda: QToolTip.showText(b.mapToGlobal(QPoint(0, b.height())), tip, b, QRect(), 30000))
+    b.clicked.connect(lambda: QToolTip.showText(b.mapToGlobal(QPoint(0, b.height())), b.toolTip(), b, QRect(), 30000))
     return b
 
 

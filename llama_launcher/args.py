@@ -128,8 +128,8 @@ def drop_flag(text: str, flag: str, help_table: HelpTable) -> str:
     return text if len(keep) == len(flags) else join_flags(keep)
 
 
-def reserved_in(flags: list[Flag], help_table: HelpTable) -> list[str]:
-    res = {help_table.canonical(r) for r in RESERVED}
+def reserved_in(flags: list[Flag], help_table: HelpTable, reserved: tuple[str, ...] = RESERVED) -> list[str]:
+    res = {help_table.canonical(r) for r in reserved}
     return [f.flag for f in flags if help_table.canonical(f.flag) in res]
 
 

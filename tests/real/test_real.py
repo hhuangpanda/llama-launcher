@@ -13,7 +13,7 @@ import pytest
 from helpers import free_port, pid_alive, wait_for
 
 from llama_launcher import catalog, launch
-from llama_launcher.config import GlobalOptions, ModelEntry, Profile, Settings
+from llama_launcher.config import LlamaGlobalOptions, LlamaOptions, ModelEntry, Profile, Settings
 from llama_launcher.runtimes import Runtime, RuntimeProbe
 from llama_launcher.server import ServerManager, State
 
@@ -42,7 +42,9 @@ def smallest(entries, pred=lambda e: True):
 def settings(idle="off", seconds=3600):
     return Settings(
         port=free_port(),
-        global_=GlobalOptions(idle_mode=idle, idle_seconds=seconds, args="--flash-attn on --fit on --parallel 1"),
+        global_llamacpp=LlamaGlobalOptions(
+            idle_mode=idle, idle_seconds=seconds, args="--flash-attn on --fit on --parallel 1"
+        ),
     )
 
 
@@ -89,7 +91,7 @@ def test_real_runtimes():
 def test_load_answer_stop(mgr, entries):
     e = smallest(entries)
     model = launch.implicit_model(e, catalog.suggest(e, entries))
-    sp = spec_for(settings(), model, Profile("x", ctx_size=4096, args=model.profiles[0].args))
+    sp = spec_for(settings(), model, Profile("x", llamacpp=LlamaOptions(ctx_size=4096), args=model.profiles[0].args))
     assert sp.ok, sp.diagnostics
     mgr.start(sp)
     assert running_or_failed(mgr) and mgr.status.state is State.RUNNING, mgr.status.message
@@ -111,7 +113,9 @@ def test_flat_folder_pairing_loads(mgr, entries):
     if e is None:
         pytest.skip("no model shares its folder with more than one mmproj")
     model = launch.implicit_model(e, catalog.suggest(e, entries))
-    mgr.start(spec_for(settings(), model, Profile("x", ctx_size=4096, args=model.profiles[0].args)))
+    mgr.start(
+        spec_for(settings(), model, Profile("x", llamacpp=LlamaOptions(ctx_size=4096), args=model.profiles[0].args))
+    )
     assert running_or_failed(mgr) and mgr.status.state is State.RUNNING, mgr.status.message
 
 
@@ -123,7 +127,9 @@ def test_wrong_mmproj_blocked(mgr, entries):
     )
     if wrong is None:
         pytest.skip("no mismatching mmproj in the folder")
-    mgr.start(spec_for(settings(), ModelEntry(e.path, mmproj=wrong.path), Profile("x", ctx_size=4096)))
+    mgr.start(
+        spec_for(settings(), ModelEntry(e.path), Profile("x", llamacpp=LlamaOptions(ctx_size=4096, mmproj=wrong.path)))
+    )
     assert mgr.status.state is State.FAILED and "doesn't fit this model" in mgr.status.message
     assert mgr.status.pid is None
 
@@ -131,7 +137,7 @@ def test_wrong_mmproj_blocked(mgr, entries):
 # X4
 def test_sleep_then_wake(mgr, entries):
     e = smallest(entries)
-    sp = spec_for(settings("sleep", 10), ModelEntry(e.path), Profile("x", ctx_size=4096))
+    sp = spec_for(settings("sleep", 10), ModelEntry(e.path), Profile("x", llamacpp=LlamaOptions(ctx_size=4096)))
     mgr.start(sp)
     assert running_or_failed(mgr) and mgr.status.state is State.RUNNING, mgr.status.message
     assert wait_for(lambda: mgr.status.state is State.SLEEPING, 60)

@@ -35,6 +35,8 @@ Add notes with `gh release edit`.
 | `catalog.py` | folder scan, file kinds, sidecar suggestions, info cache |
 | `runtimes.py` | runtime folders, `--version` / `--help` parsing into a flag table |
 | `server_flags.py` | every llama-server flag the app sets or reads, and which config field maps to which |
+| `engines/` | engine adapters (`llamacpp`, `basalt`, `rustingstrata`): option schema, probe, command build |
+| `migrate.py` | schema-1 -> schema-2 config migration and its CLI (`python -m llama_launcher.migrate`) |
 | `args.py` | tokenizer (backslashes literal) and the later-wins flag merger |
 | `config.py` | settings/profiles TOML via tomlkit, comment-preserving saves |
 | `launch.py` | profile -> argv/env + pre-launch validation (pure) |
