@@ -143,6 +143,7 @@ GGUF fixtures are tiny header-only files written by a test helper.
 | U12 | app start / tray menu | a brief card near the tray says it's running, a click opens the menu; menu items have icons |
 | U14 | profile editor Speculative row | Draft lists only Auto (dflash drafts), Off (no draft) and the draft's own type; picking a value moves `--spec-type` out of profile args; Auto with an n-gram type becomes the explicit draft type |
 | U13 | View server log (Settings or tray Logs submenu) | one window per file, follows appended lines, freed on close |
+| U15 | engine icons | tray profile starts show the engine's emoji next to the start/restart icon; Runtimes engine cells show the same emoji before the engine name |
 
 ### Real (opt-in, `pytest -m real`)
 

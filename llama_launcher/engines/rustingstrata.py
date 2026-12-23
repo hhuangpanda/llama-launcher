@@ -51,6 +51,7 @@ def parse_strata_version(text: str) -> VersionInfo:
 class RustingStrataEngine(Engine):
     id = "rustingstrata"
     label = "RustingStrata"
+    emoji = "🦀"
     server_label = "rustingstrata"
     exe_names = ("rustingstrata-windows-x86_64.exe", "rustingstrata.exe", "rustingstrata")
     model_exts = (".gguf",)

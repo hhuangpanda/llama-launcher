@@ -35,7 +35,15 @@ from llama_launcher.engines import ENGINES, get_engine
 from llama_launcher.launch import LaunchSpec, Level, global_ctx, stem
 from llama_launcher.runtimes import HelpTable
 from llama_launcher.server_flags import DFLASH_FAMILY, DRAFT_DFLASH, NGRAM_TYPES, SPEC_AUTO, SPEC_TYPE
-from llama_launcher.ui.widgets import IDLE_HELP, UNLOAD_HELP, InheritSpin, choice_combo, info_button, with_info
+from llama_launcher.ui.widgets import (
+    IDLE_HELP,
+    UNLOAD_HELP,
+    InheritSpin,
+    WheelComboBox,
+    choice_combo,
+    info_button,
+    with_info,
+)
 
 INHERIT = "(inherit)"
 NONE = "(none)"
@@ -56,7 +64,7 @@ class SidecarPicker(QWidget):
     def __init__(self, kind: str):
         super().__init__()
         self.kind = kind
-        self.combo = QComboBox()
+        self.combo = WheelComboBox()
         self.combo.setEditable(False)
         self.combo.setMinimumContentsLength(40)
         browse = QPushButton("Browse...")
@@ -125,10 +133,10 @@ class ProfileEditor(QWidget):
         pf = self._profile_form = QFormLayout(prof_box)
         self.name = QLineEdit()
         self.alias = QLineEdit()
-        self.engine = QComboBox()
+        self.engine = WheelComboBox()
         for eid, eng in ENGINES.items():
             self.engine.addItem(eng.label, eid)
-        self.runtime = QComboBox()
+        self.runtime = WheelComboBox()
         self.lora = SidecarPicker("LoRA adapter")
         self.ctx = InheritSpin(minimum=256, maximum=4_194_304, step=1024, suffix=" tokens")
         self.ctk = choice_combo(CACHE_TYPES, blank=INHERIT)
@@ -140,10 +148,10 @@ class ProfileEditor(QWidget):
         kl.addWidget(self.ctk, 1)
         kl.addWidget(QLabel("V"))
         kl.addWidget(self.ctv, 1)
-        self.kv = QComboBox()
+        self.kv = WheelComboBox()
         self.slots = InheritSpin(minimum=1, maximum=1024)
         self.threads = InheritSpin(minimum=1, maximum=1024)
-        self.idle_mode = QComboBox()
+        self.idle_mode = WheelComboBox()
         self.idle_seconds = InheritSpin(minimum=1, maximum=7 * 1440, suffix=" min", scale=60)
         self.idle_info = info_button(self, "When idle", IDLE_HELP)
         name_alias = self._name_alias_row = QWidget()
@@ -173,7 +181,7 @@ class ProfileEditor(QWidget):
         self.mmproj = SidecarPicker("mmproj")
         self.draft = SidecarPicker("draft model")
         self.mtp_hint = QLabel()
-        self.spec_draft = QComboBox()
+        self.spec_draft = WheelComboBox()
         self.spec_ngram = choice_combo(NGRAM_TYPES, blank="Off")
         self.spec_hint = QLabel(wordWrap=True)
         spec = self._spec_widget = QWidget()

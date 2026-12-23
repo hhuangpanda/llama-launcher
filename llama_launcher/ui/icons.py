@@ -139,6 +139,27 @@ def dot_icon(state: State, size: int = 32) -> QIcon:
 
 
 @cache
+def check_icon(color: str, size: int = 32) -> QIcon:
+    """A plain checkmark in the given colour, drawn in the menu's icon column."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color))
+    pen.setWidthF(size * 0.11)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    path = QPainterPath()
+    path.moveTo(size * 0.20, size * 0.52)
+    path.lineTo(size * 0.42, size * 0.74)
+    path.lineTo(size * 0.82, size * 0.28)
+    p.drawPath(path)
+    p.end()
+    return QIcon(pm)
+
+
+@cache
 def emoji_icon(text: str, size: int = 32) -> QIcon:
     """A colour emoji drawn as an icon, so menus get colour without image files."""
     pm = QPixmap(size, size)

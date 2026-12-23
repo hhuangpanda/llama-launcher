@@ -97,6 +97,7 @@ class BuildOutput:
 class Engine:
     id: str = ""
     label: str = ""  # human name, e.g. "llama.cpp"
+    emoji: str = ""  # shown next to a profile's start action and in the Runtimes tab
     server_label: str = ""  # what diagnostics call the executable, e.g. "llama-server"
     exe_names: tuple[str, ...] = ()
     model_exts: tuple[str, ...] = ()

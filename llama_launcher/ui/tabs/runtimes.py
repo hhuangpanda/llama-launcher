@@ -23,8 +23,9 @@ from PySide6.QtWidgets import (
 from llama_launcher.config import RuntimeEntry
 from llama_launcher.engines import ENGINES, get_engine
 from llama_launcher.runtimes import Runtime
+from llama_launcher.ui.icons import emoji_icon
 from llama_launcher.ui.tabs.base import SettingsTab
-from llama_launcher.ui.widgets import select_data
+from llama_launcher.ui.widgets import WheelComboBox, select_data
 
 
 class RuntimesTab(SettingsTab):
@@ -38,7 +39,9 @@ class RuntimesTab(SettingsTab):
         )
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Name", "Engine", "Folder", "Version"])
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.setColumnWidth(3, round(header.defaultSectionSize() * 1.25))
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setMinimumHeight(110)
@@ -55,7 +58,7 @@ class RuntimesTab(SettingsTab):
         defaults_box = QFormLayout()
         self.defaults: dict[str, QComboBox] = {}
         for eid, eng in ENGINES.items():
-            combo = QComboBox()
+            combo = WheelComboBox()
             combo.currentIndexChanged.connect(lambda _, e=eid, c=combo: self._set_default(e, c.currentData() or ""))
             self.defaults[eid] = combo
             defaults_box.addRow(f"Default {eng.label} runtime", combo)
@@ -82,8 +85,12 @@ class RuntimesTab(SettingsTab):
                 version = self.c.probe.info(rt).version.label()
             except RuntimeError as e:
                 version = f"problem: {e}"
-            for col, text in enumerate((r.name, get_engine(r.engine).label, r.path, version)):
-                self.table.setItem(i, col, QTableWidgetItem(text))
+            engine = get_engine(r.engine)
+            for col, text in enumerate((r.name, engine.label, r.path, version)):
+                item = QTableWidgetItem(text)
+                if col == 1 and engine.emoji:
+                    item.setIcon(emoji_icon(engine.emoji))
+                self.table.setItem(i, col, item)
         for eid, combo in self.defaults.items():
             combo.clear()
             combo.addItem("(first in list)", "")

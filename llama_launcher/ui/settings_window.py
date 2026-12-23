@@ -44,8 +44,10 @@ class SettingsWindow(QWidget):
             self.tabs.addTab(tab, tab.title)
 
         self.save_btn = QPushButton("Save")
+        self.save_btn.setToolTip("Save changes to settings.toml and profiles.toml")
         self.save_btn.clicked.connect(self.save)
         self.revert_btn = QPushButton("Revert")
+        self.revert_btn.setToolTip("Discard unsaved changes and reload the saved config")
         self.revert_btn.clicked.connect(self.revert)
         self.close_btn = QPushButton("Close")
         self.close_btn.clicked.connect(self.close)

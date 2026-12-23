@@ -56,6 +56,7 @@ ENV_STRIP = ("LLAMA_API_KEY",)
 class LlamaCPPEngine(Engine):
     id = "llamacpp"
     label = "llama.cpp"
+    emoji = "🦙"
     server_label = "llama-server"
     exe_names = (EXE_NAME,)
     model_exts = (".gguf",)

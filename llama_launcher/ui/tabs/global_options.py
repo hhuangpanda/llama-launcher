@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QComboBox, QFormLayout, QPlainTextEdit, QSpinBox, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFormLayout, QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget
 
 from llama_launcher.config import CACHE_TYPES, IDLE_MODES
 from llama_launcher.engines import ENGINES
 from llama_launcher.ui.tabs.base import SettingsTab
-from llama_launcher.ui.widgets import choice_combo, idle_help, info_button, select_data, with_info
+from llama_launcher.ui.widgets import (
+    WheelComboBox,
+    WheelSpinBox,
+    choice_combo,
+    idle_help,
+    info_button,
+    select_data,
+    with_info,
+)
 
 ARGS_PLACEHOLDERS = {
     "llamacpp": "Flags applied to every llama.cpp profile, e.g. --flash-attn on --fit on -t 12",
@@ -27,10 +35,10 @@ class EngineGlobalPage(QWidget):
         f = QFormLayout(self)
         self.cache_k = choice_combo(CACHE_TYPES, blank="(engine default)") if engine_id == "llamacpp" else None
         self.cache_v = choice_combo(CACHE_TYPES, blank="(engine default)") if engine_id == "llamacpp" else None
-        self.idle = QComboBox()
+        self.idle = WheelComboBox()
         for mode in IDLE_MODES[engine_id]:
             self.idle.addItem(mode, mode)
-        self.idle_s = QSpinBox(minimum=1, maximum=7 * 1440, suffix=" min")
+        self.idle_s = WheelSpinBox(minimum=1, maximum=7 * 1440, suffix=" min")
         self.args = QPlainTextEdit()
         self.args.setPlaceholderText(ARGS_PLACEHOLDERS.get(engine_id, "Flags applied to every profile"))
         self.info = info_button(self, "When idle", idle_help(engine_id))

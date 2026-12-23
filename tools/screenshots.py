@@ -39,6 +39,7 @@ HOME_SHOWN = r"%LOCALAPPDATA%\llama-launcher"
 
 def model_folder(d: Path) -> Path:
     gb.model(d / "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "qwen35moe", 2048)
+    (d / "Qwen4-35B-A3B-STQ-Basalt.basalt").write_bytes(b"BASALT")
     gb.model(d / "gemma-4-31B-it-Q4_K_M.gguf", "gemma4", 5376)
     gb.mmproj(d / "mmproj-gemma-4-31B-it-F16.gguf", 5376)
     gb.model(d / "Inkling-2-Mini-UD-Q4_K_M.gguf", "inkling2", 3072, ctx=1048576)
@@ -167,7 +168,14 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
 
     from llama_launcher.__main__ import App
-    from llama_launcher.config import Config, GlobalOptions, ModelEntry, Profile, RuntimeEntry
+    from llama_launcher.config import (
+        Config,
+        LlamaGlobalOptions,
+        LlamaOptions,
+        ModelEntry,
+        Profile,
+        RuntimeEntry,
+    )
     from llama_launcher.controller import Controller
     from llama_launcher.launch import ProfileKey
     from llama_launcher.runtimes import Runtime
@@ -178,10 +186,14 @@ def main() -> int:
     cfg.load()
     cfg.settings.port = free_port()
     cfg.settings.model_folders = [str(llm)]
-    cfg.settings.runtimes = [RuntimeEntry("b11860", str(FIXTURES))]
-    cfg.settings.global_ = GlobalOptions(idle_mode="sleep", idle_seconds=900, args="--flash-attn on")
+    cfg.settings.runtimes = [
+        RuntimeEntry("b11860", str(FIXTURES)),
+        RuntimeEntry("basalt", str(FIXTURES), "basalt"),
+    ]
+    cfg.settings.global_llamacpp = LlamaGlobalOptions(idle_mode="sleep", idle_seconds=900, args="--flash-attn on")
     cfg.save_settings()
     qwen = str(llm / "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf")
+    qwen4 = str(llm / "Qwen4-35B-A3B-STQ-Basalt.basalt")
     gemma = str(llm / "gemma-4-31B-it-Q4_K_M.gguf")
     cfg.models = [
         ModelEntry(
@@ -189,18 +201,26 @@ def main() -> int:
             profiles=[
                 Profile(
                     "general",
-                    ctx_size=262144,
+                    llamacpp=LlamaOptions(ctx_size=262144),
                     args="--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --presence-penalty 1.5",
                 ),
-                Profile("coding", ctx_size=131072, args="--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0"),
+                Profile(
+                    "coding",
+                    llamacpp=LlamaOptions(ctx_size=131072),
+                    args="--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0",
+                ),
             ],
         ),
-        ModelEntry(gemma, mmproj=str(llm / "mmproj-gemma-4-31B-it-F16.gguf"), profiles=[Profile("vision")]),
+        ModelEntry(qwen4, profiles=[Profile("basalt", engine="basalt")]),
+        ModelEntry(
+            gemma,
+            profiles=[Profile("vision", llamacpp=LlamaOptions(mmproj=str(llm / "mmproj-gemma-4-31B-it-F16.gguf")))],
+        ),
     ]
     cfg.save_profiles()
 
     mgr = ServerManager(tmp / "home" / "logs", tmp / "cwd", ready_timeout=15, poll=0.05, idle_poll=0.2)
-    c = Controller(cfg, mgr, runtime_factory=lambda e: Runtime(e.name, e.path, command_prefix=FAKE))
+    c = Controller(cfg, mgr, runtime_factory=lambda e: Runtime(e.name, e.path, command_prefix=FAKE, engine=e.engine))
     a = App(c, instance_name=f"llama-launcher-shots-{os.getpid()}")
     scrub = Scrubber(
         [

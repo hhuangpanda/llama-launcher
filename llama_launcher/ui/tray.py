@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices, QGuiApplication
+from PySide6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication, QIcon, QPalette
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -21,15 +21,15 @@ from PySide6.QtWidgets import (
 from llama_launcher import paths
 from llama_launcher.config import Profile
 from llama_launcher.controller import Controller, CtxSource, status_lines
+from llama_launcher.engines import get_engine
 from llama_launcher.launch import ModelRow, ProfileKey, ctx_label, stem
 from llama_launcher.logs import prev_path
 from llama_launcher.server import State, Status
-from llama_launcher.ui.icons import dot_icon, emoji_icon, state_icon
+from llama_launcher.ui.icons import check_icon, dot_icon, emoji_icon, state_icon
 from llama_launcher.ui.log_view import show_log
 from llama_launcher.ui.marquee import Marquee
 from llama_launcher.ui.widgets import open_path
 
-MODEL_ICON = "🦙"
 DOT_GAP = 8  # between the header's state dot and its text
 HEADER_PX = 500  # minimum text width of the header; the menu is at least this wide
 HEADER_MARGIN = 11  # left/right padding of the header text, close to the menu items' text inset
@@ -134,19 +134,15 @@ class ModelMenu:
 
         self._starts: dict[str, QAction] = {}
         for p in row.model.profiles:
-            a = _sticky(self.menu.addAction(_label(f"Start {p.name}")))
+            a = _sticky(self.menu.addAction(_label(self._text(p, f"Start {p.name}"))))
             a.setObjectName(f"profile:{p.name}")
-            a.setCheckable(True)
             a.triggered.connect(lambda checked=False, name=p.name: self._start(name))
             self._starts[p.name] = a
         self.menu.addSeparator()
         self.menu.addAction("Context for the next start").setEnabled(False)
-        group = QActionGroup(self.menu)
         self._ctx: dict[int | None, QAction] = {}
         for value in (None, *controller.ctx_choices(row.model)):
             a = _sticky(self.menu.addAction(self._default_ctx_text() if value is None else ctx_label(value)))
-            a.setCheckable(True)
-            group.addAction(a)
             a.triggered.connect(lambda checked=False, v=value: self._pick_ctx(v))
             self._ctx[value] = a
         self.menu.addSeparator()
@@ -156,15 +152,17 @@ class ModelMenu:
         model = self.row.model
         for name, a in self._starts.items():
             on = running == ProfileKey(self.key, name)
-            a.setChecked(on)
-            ctx = f" ({self._ctx_text(model.profile(name))})"
-            a.setText(_label(f"Restart {name}{ctx}{suffix}" if on else f"Start {name}{ctx}"))
+            profile = model.profile(name)
+            ctx = f" ({self._ctx_text(profile)})"
+            verb = f"Restart {name}{ctx}{suffix}" if on else f"Start {name}{ctx}"
+            a.setText(_label(self._text(profile, verb)))
             a.setIcon(emoji_icon("🔄" if on else "▶️"))
         self.running = running is not None and running.file == self.key
-        self.menu.setIcon(dot_icon(State.RUNNING) if self.running else emoji_icon(MODEL_ICON))
+        self.menu.setIcon(dot_icon(State.RUNNING) if self.running else QIcon())
         picked = self.c.next_ctx(self.key)
+        check = check_icon(self.menu.palette().color(QPalette.WindowText).name())
         for value, a in self._ctx.items():
-            a.setChecked(value == picked)
+            a.setIcon(check if value == picked else QIcon())
             if value is None:
                 a.setText(self._default_ctx_text())
         target = self.c.ctx_save_target(model)
@@ -174,6 +172,11 @@ class ModelMenu:
             else "Save picked context as default (start a profile first)"
         )
         self._save.setEnabled(bool(picked) and target is not None)
+
+    @staticmethod
+    def _text(profile: Profile, text: str) -> str:
+        emoji = get_engine(profile.engine).emoji
+        return f"{emoji} {text}" if emoji else text
 
     def _ctx_text(self, profile: Profile, use_picked: bool = True) -> str:
         n, source = self.c.start_ctx(self.row.model, profile, use_picked)

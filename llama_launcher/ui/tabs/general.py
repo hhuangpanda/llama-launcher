@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox
+from PySide6.QtWidgets import QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
 
 from llama_launcher import paths
 from llama_launcher.launch import listen_hosts
 from llama_launcher.ui.log_view import show_log
 from llama_launcher.ui.tabs.base import SettingsTab
-from llama_launcher.ui.widgets import open_path, tailscale_ipv4
+from llama_launcher.ui.widgets import WheelComboBox, WheelSpinBox, open_path, tailscale_ipv4
 
 
 class GeneralTab(SettingsTab):
@@ -17,8 +17,9 @@ class GeneralTab(SettingsTab):
     def __init__(self, owner):
         super().__init__(owner)
         f = QFormLayout(self)
-        self.port = QSpinBox(minimum=1, maximum=65535)
-        self.listen = QComboBox(editable=True)
+        self.port = WheelSpinBox(minimum=1, maximum=65535)
+        self.listen = WheelComboBox()
+        self.listen.setEditable(True)
         self.listen_hint = QLabel()
         self.api_key = QLineEdit()
         self.api_key.setPlaceholderText("empty = no key")

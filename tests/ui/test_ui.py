@@ -16,6 +16,7 @@ from llama_launcher import startup
 from llama_launcher.__main__ import App
 from llama_launcher.config import Config, LlamaGlobalOptions, LlamaOptions, ModelEntry, Profile, RuntimeEntry
 from llama_launcher.controller import Controller
+from llama_launcher.engines import get_engine
 from llama_launcher.launch import ProfileKey
 from llama_launcher.runtimes import Runtime
 from llama_launcher.server import ServerManager, State, Status
@@ -124,9 +125,10 @@ def test_tray_menu_from_config(env):
     menu = actions(app.tray.menu)
     swift_menu = menu["Qwen3.8-27B-Swift-1.5-ajgazin-Orca-MTP-RCO-IQ3_XXS"]
     assert list(swift_menu)[:3] == ["profile:swift-orca", "profile:mtp", "Context for the next start"]
-    assert swift_menu["profile:mtp"].text() == "Start mtp (up to 256k)"
-    assert swift_menu["profile:swift-orca"].text() == "Start swift-orca (100k)"
-    assert swift_menu["Profile default"].isChecked() and "128k" in swift_menu
+    assert swift_menu["profile:mtp"].text() == "🦙 Start mtp (up to 256k)"
+    assert swift_menu["profile:swift-orca"].text() == "🦙 Start swift-orca (100k)"
+    assert not swift_menu["Profile default"].icon().isNull() and "128k" in swift_menu
+    assert all(not a.isCheckable() for a in app.tray._model_menus[0]._starts.values())
     assert "256k" in swift_menu and "384k" not in swift_menu and "4k" not in swift_menu  # trained ctx 256k
     single = menu["Qwen3.6-35B-A3B-UD-Q4_K_M"]
     assert "profile:default_profile" in single and "Profile default (up to 256k)" in single
@@ -148,12 +150,12 @@ def test_start_from_tray_updates_menu_live(env, qtbot):
 
     qtbot.waitUntil(lambda: c.manager.status.state is State.RUNNING, timeout=10000)
     qtbot.waitUntil(lambda: head().startswith("Running"))
-    assert sub["profile:mtp"].isChecked() and sub["profile:mtp"].text() == "Restart mtp (up to 256k)"
+    assert sub["profile:mtp"].text() == "🦙 Restart mtp (up to 256k)"
     assert menu["Stop"].isEnabled() and menu["Open web UI"].isEnabled()
     assert [mm.running for mm in app.tray._model_menus if mm.name.startswith("Qwen3.8-27B-Swift")] == [True]
     menu["Stop"].trigger()
     qtbot.waitUntil(lambda: head() == "Stopped")
-    assert not sub["profile:mtp"].isChecked() and sub["profile:mtp"].text() == "Start mtp (up to 256k)"
+    assert sub["profile:mtp"].text() == "🦙 Start mtp (up to 256k)"
 
 
 # clicks on sticky items keep the menu open
@@ -285,9 +287,9 @@ def test_context_picker_and_save_default(env, qtbot):
     app.tray.rebuild()
     sub = actions(app.tray.menu)["Qwen3.8-27B-Swift-1.5-ajgazin-Orca-MTP-RCO-IQ3_XXS"]
     sub["32k"].trigger()
-    assert c.manager.status.state is State.STOPPED and sub["32k"].isChecked()
-    assert sub["profile:swift-orca"].text() == "Start swift-orca (32k)"
-    assert sub["profile:mtp"].text() == "Start mtp (32k)"
+    assert c.manager.status.state is State.STOPPED and not sub["32k"].icon().isNull()
+    assert sub["profile:swift-orca"].text() == "🦙 Start swift-orca (32k)"
+    assert sub["profile:mtp"].text() == "🦙 Start mtp (32k)"
     assert not sub["Save picked context as default (start a profile first)"].isEnabled()
     sub["profile:swift-orca"].trigger()
     qtbot.waitUntil(lambda: c.manager.status.state is State.RUNNING, timeout=10000)
@@ -559,6 +561,73 @@ def test_info_button_is_a_tooltip(env, qtbot):
     assert not [x for x in QApplication.topLevelWidgets() if x.isVisible() and x.inherits("QMessageBox")]
 
 
+def test_engine_icons_in_tray_and_runtimes(env):
+    app, c, llm, swift = env
+    c.config.settings.runtimes = [
+        RuntimeEntry("llama", str(FIXTURES), "llamacpp"),
+        RuntimeEntry("basalt", str(FIXTURES), "basalt"),
+        RuntimeEntry("strata", str(FIXTURES), "rustingstrata"),
+    ]
+    c.config.models[0].profiles[0].engine = "rustingstrata"
+    c.config.models[0].profiles[1].engine = "basalt"
+    app.tray.rebuild()
+    sub = actions(app.tray.menu)["Qwen3.8-27B-Swift-1.5-ajgazin-Orca-MTP-RCO-IQ3_XXS"]
+    assert sub["profile:swift-orca"].text().startswith(f"{get_engine('rustingstrata').emoji} Start ")
+    assert sub["profile:mtp"].text().startswith(f"{get_engine('basalt').emoji} Start ")
+    model_menu = next(a for a in app.tray.menu.actions() if a.menu() and a.text().startswith("Qwen3.8-27B-Swift"))
+    assert model_menu.icon().isNull()
+    w = app.open_settings()
+    table = w.runtimes_tab.table
+    cells = {table.item(r, 1).text(): table.item(r, 1).icon() for r in range(table.rowCount())}
+    assert set(cells) == {"llama.cpp", "Basalt", "RustingStrata"}
+    assert all(not icon.isNull() for icon in cells.values())
+    assert table.columnWidth(3) >= round(table.horizontalHeader().defaultSectionSize() * 1.25)
+    assert len({get_engine(e).emoji for e in ("llamacpp", "basalt", "rustingstrata")}) == 3
+
+
+def test_wheel_combo_spin_and_revert(env, qtbot):
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication, QComboBox, QSpinBox
+
+    from llama_launcher.ui.widgets import WheelComboBox, WheelSpinBox
+
+    app, c, *_ = env
+    w = app.open_settings()
+    combos = w.findChildren(QComboBox)
+    assert combos and all(isinstance(combo, WheelComboBox) for combo in combos)
+    spinner = w.findChildren(QSpinBox)
+    assert spinner and all(isinstance(spin, WheelSpinBox) for spin in spinner)
+
+    def wheel():
+        return QWheelEvent(
+            QPointF(1, 1),
+            QPointF(1, 1),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            Qt.NoButton,
+            Qt.NoModifier,
+            Qt.ScrollUpdate,
+            False,
+        )
+
+    combo = next(combo for combo in combos if combo.count() > 1)
+    combo.setCurrentIndex(0)
+    QApplication.sendEvent(combo, wheel())
+    assert combo.currentIndex() == 0
+    port = w.general_tab.port
+    port_value = port.value()
+    port.setFocus()
+    QApplication.sendEvent(port, wheel())
+    assert port.value() == port_value
+
+    assert "Discard unsaved changes" in w.revert_btn.toolTip()
+    port.setValue(port_value + 1)
+    assert w.dirty and w.revert_btn.isEnabled()
+    w.revert_btn.click()
+    assert not w.dirty and not w.revert_btn.isEnabled() and port.value() == port_value
+
+
 def test_status_line_shows_running_context(env, qtbot):
     app, c, llm, swift = env
     app.tray.header_px = 1000  # wide enough that nothing scrolls
@@ -623,7 +692,13 @@ def test_menu_keeps_size_and_stays_on_screen_when_a_model_starts(env, qtbot):
 def test_started_toast_and_menu_icons(env, qtbot):
     app, *_ = env
     app.tray.rebuild()
-    assert all(not a.icon().isNull() for a in app.tray.menu.actions() if a.text() and not a.isSeparator())
+    for a in app.tray.menu.actions():
+        if not a.text() or a.isSeparator():
+            continue
+        if a.menu() is not None and a.menu().actions()[0].objectName().startswith("profile:"):
+            assert a.icon().isNull()  # model rows have no single engine
+        else:
+            assert not a.icon().isNull()
     app.show_started()
     toast = app._toast
     qtbot.waitUntil(toast.isVisible)

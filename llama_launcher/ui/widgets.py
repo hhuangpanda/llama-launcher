@@ -33,9 +33,26 @@ def open_path(path) -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
+class WheelComboBox(QComboBox):
+    """A combo box that ignores wheel changes unless its popup is open."""
+
+    def wheelEvent(self, event) -> None:
+        if self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class WheelSpinBox(QSpinBox):
+    """A spin box that never changes from the mouse wheel; type or use the arrows instead."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 def choice_combo(choices, blank: str | None = None) -> QComboBox:
     """Each item's data is its text; `blank` adds a first item whose data is ""."""
-    combo = QComboBox()
+    combo = WheelComboBox()
     if blank is not None:
         combo.addItem(blank, "")
     for v in choices:
@@ -90,7 +107,7 @@ class InheritSpin(QWidget):
         super().__init__()
         self.scale = scale
         self.inherit = QCheckBox("inherit")
-        self.spin = QSpinBox(minimum=minimum, maximum=maximum, singleStep=step, suffix=suffix)
+        self.spin = WheelSpinBox(minimum=minimum, maximum=maximum, singleStep=step, suffix=suffix)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.inherit)

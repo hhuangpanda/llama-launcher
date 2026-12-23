@@ -47,6 +47,7 @@ def parse_basalt_version(text: str) -> VersionInfo:
 class BasaltEngine(Engine):
     id = "basalt"
     label = "Basalt"
+    emoji = "🪨"
     server_label = "basalt"
     exe_names = ("basalt.exe",)
     model_exts = (".basalt",)
