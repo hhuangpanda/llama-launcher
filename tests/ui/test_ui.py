@@ -636,7 +636,7 @@ def test_status_line_shows_running_context(env, qtbot):
     lines = app.tray.header_lines
     want = (
         "Running (idle) Qwen3.8-27B-Swift-1.5-ajgazin-Orca-MTP-RCO-IQ3_XXS / swift-orca",
-        "100k context, b11860 (df9beac71)",
+        "100k context, llama.cpp b11860 (df9beac71)",
     )
     qtbot.waitUntil(lambda: lines() == want, timeout=10000)
 

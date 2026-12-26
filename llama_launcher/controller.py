@@ -301,6 +301,8 @@ def status_lines(st: Status) -> tuple[str, str]:
     """(what is running, details): the tray shows them as two lines; the second may be empty."""
     title = st.spec.title if st.spec else ""
     version = st.spec.version.label() if st.spec and st.spec.version else ""
+    engine = get_engine(st.spec.engine).label if st.spec else ""
+    version = " ".join(x for x in (engine, version) if x)
     ctx = f"{launch.ctx_label(st.n_ctx)} context" if st.n_ctx else ""
     details = ", ".join(x for x in (ctx, version) if x)
     match st.state:
