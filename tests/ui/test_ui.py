@@ -753,3 +753,49 @@ def test_port_in_use_notifies_once_per_takeover(env, monkeypatch):
     app.tray.on_status(Status())
     app.tray.on_status(Status(State.EXTERNAL, message=watch))
     assert len(shown) == 4
+
+
+def test_failed_save_reports_error_and_keeps_changes(env, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    app, c, *_ = env
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
+    w = app.open_settings()
+    port = w.general_tab.port
+    new_port = port.value() + 1
+    port.setValue(new_port)
+    assert w.dirty
+    original = c.config.save_profiles
+
+    def fail():
+        raise PermissionError(13, "Access is denied", c.config.profiles_path)
+
+    monkeypatch.setattr(c.config, "save_profiles", fail)
+    assert w.save() is False
+    assert w.dirty and w.windowTitle().endswith("*") and w.save_btn.isEnabled()
+    text = warnings[0][2]
+    assert str(c.config.profiles_path) in text and text.count("profiles.toml") == 1
+    assert "another program" in text and "Retry" in text and "Editors" not in text
+    assert "profiles.toml" in w.status.text()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Save)
+    w.close()
+    assert w.isVisible() and w.dirty  # a failed Save on close keeps the window open
+
+    # Retry after the blocking program is closed saves without retyping anything
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.Retry)
+    calls = []
+
+    def fail_once():
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(5, "Access is denied", c.config.profiles_path)
+        original()
+
+    monkeypatch.setattr(c.config, "save_profiles", fail_once)
+    assert w.save() is True
+    assert calls == [1, 1]
+    assert not w.dirty and not w.windowTitle().endswith("*")
+    c.config.load()
+    assert c.config.settings.port == new_port
+    w.close()

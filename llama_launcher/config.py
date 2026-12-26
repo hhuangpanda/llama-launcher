@@ -588,8 +588,12 @@ class Config:
 
     def _write(self, path: Path, doc) -> None:
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(re.sub(r"\n{3,}", "\n\n", tomlkit.dumps(doc)), encoding="utf-8")
-        replace_file(tmp, path)
+        try:
+            tmp.write_text(re.sub(r"\n{3,}", "\n\n", tomlkit.dumps(doc)), encoding="utf-8")
+            replace_file(tmp, path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
         self._mtimes = (self._mtime(self.settings_path), self._mtime(self.profiles_path))
 
     # ---- lookups ----

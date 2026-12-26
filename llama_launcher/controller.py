@@ -112,8 +112,12 @@ class Controller(QObject):
     def save(self, settings: Settings, models: list[ModelEntry]) -> None:
         self.config.settings = settings
         self.config.models = models
-        self.config.save_settings()
-        self.config.save_profiles()
+        try:
+            self.config.save_settings()
+            self.config.save_profiles()
+        except OSError:
+            self.config.load()  # keep memory matching whatever did get written
+            raise
         if startup.is_enabled(self.startup_key) != settings.launch_at_startup:
             startup.set_enabled(settings.launch_at_startup, self.startup_key)
         self.rescan()

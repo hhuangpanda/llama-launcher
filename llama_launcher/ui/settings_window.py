@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
@@ -18,6 +19,18 @@ from llama_launcher.ui.tabs.profiles import ProfilesTab
 from llama_launcher.ui.tabs.runtimes import RuntimesTab
 
 TITLE = "llama-launcher settings"
+
+
+def save_error_message(e: OSError) -> str:
+    target = str(getattr(e, "filename2", None) or e.filename or "") or "The config file"
+    denied = (
+        isinstance(e, PermissionError)
+        or getattr(e, "winerror", None) in (5, 32, 33)
+        or e.errno in (errno.EACCES, errno.EBUSY)
+    )
+    if denied:
+        return f"Couldn't replace {target}: another program has it open or Windows denied access.\n\nClose the program holding it, then choose Retry."
+    return f"Couldn't write {target}: {e.strerror or e}"
 
 
 class SettingsWindow(QWidget):
@@ -97,17 +110,29 @@ class SettingsWindow(QWidget):
         self.save_btn.setEnabled(dirty)
         self.revert_btn.setEnabled(dirty)
 
-    def save(self) -> None:
+    def save(self) -> bool:
         problems = self.profiles_tab.name_problems()
         if problems:
             QMessageBox.warning(self, "Can't save", "\n".join(problems))
-            return
-        self.c.save(copy.deepcopy(self.settings), copy.deepcopy(self.models))
+            return False
+        while True:
+            try:
+                self.c.save(copy.deepcopy(self.settings), copy.deepcopy(self.models))
+                break
+            except OSError as e:
+                message = save_error_message(e)
+                self.status.setText(f"Couldn't save: {message.splitlines()[0]}")
+                clicked = QMessageBox.warning(
+                    self, "Couldn't save", message, QMessageBox.Retry | QMessageBox.Cancel, QMessageBox.Retry
+                )
+                if clicked != QMessageBox.Retry:
+                    return False
         self._set_dirty(False)
         self.status.setText(
             "Saved."
             + ("  The running model has changes: use Restart to apply in the tray." if self.c.is_stale() else "")
         )
+        return True
 
     def closeEvent(self, e: QCloseEvent) -> None:
         if self.dirty:
@@ -121,7 +146,9 @@ class SettingsWindow(QWidget):
                 e.ignore()
                 return
             if r == QMessageBox.Save:
-                self.save()
+                if not self.save():
+                    e.ignore()
+                    return
             else:
                 self.revert()
         e.accept()
