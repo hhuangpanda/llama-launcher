@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from llama_launcher import paths
 from llama_launcher.controller import Controller
 from llama_launcher.logs import setup_app_log
+from llama_launcher.rpc import RPCHandler
 from llama_launcher.single_instance import QUIT, InstanceServer, notify_existing
 from llama_launcher.ui.icons import app_icon
 
@@ -25,7 +26,8 @@ class App:
         self._window_cls = SettingsWindow
         self.c = controller
         self.window = None
-        self.instance = InstanceServer(instance_name)
+        self.rpc = RPCHandler(controller, lambda: self.open_settings(), lambda: self.quit())
+        self.instance = InstanceServer(instance_name, handler=self.rpc.handle)
         self.instance.message.connect(self._on_message)
         self.tray = Tray(controller, self.open_settings, self.quit)
         controller.manager.watch_port(controller.port_target)

@@ -15,10 +15,12 @@ from llama_launcher.engines import get_engine
 from llama_launcher.launch import LaunchSpec, ProfileKey
 from llama_launcher.runtimes import Runtime, RuntimeInfo, RuntimeProbe
 from llama_launcher.server import ServerManager, State, Status
+from llama_launcher.vram import display_vram
 
 log = logging.getLogger("llama_launcher.controller")
 
 CONTEXT_CHOICES = (8192, 16384, 32768, 65536, 131072, 196608, 262144, 393216, 524288)
+_USE_PICKED = object()
 
 
 class CtxSource(StrEnum):
@@ -55,6 +57,7 @@ class Controller(QObject):
         self.startup_key = startup.RUN_KEY
         self.last_key: ProfileKey | None = None
         self._next_ctx: dict[str, int | None] = {}
+        self._active_ctx: int | None | object = _USE_PICKED  # one-shot override used by the current launch
         self.load_error = ""
         try:
             self.config.load()
@@ -185,6 +188,7 @@ class Controller(QObject):
 
     def set_next_ctx(self, model_file: str, ctx: int | None) -> None:
         self._next_ctx[paths.norm(model_file)] = ctx
+        self._active_ctx = _USE_PICKED
 
     def start_ctx(self, model: ModelEntry, profile: Profile, use_picked: bool = True) -> tuple[int, CtxSource]:
         """Context a start of this profile asks for, and where it comes from."""
@@ -213,12 +217,16 @@ class Controller(QObject):
         n = self.model_ctx(model)
         return tuple(c for c in CONTEXT_CHOICES if not n or c <= n)
 
-    def start(self, key: ProfileKey) -> LaunchSpec | None:
+    def _resolve_ctx(self, model_file: str, override: int | None | object) -> int | None:
+        return self._next_ctx.get(model_file) if override is _USE_PICKED else override  # type: ignore[return-value]
+
+    def start(self, key: ProfileKey, ctx_override: int | None | object = _USE_PICKED) -> LaunchSpec | None:
         found = self.find(key)
         if not found:
             return None
         self.last_key = key
-        spec = self.build(*found, ctx_override=self._next_ctx.get(key.file))
+        self._active_ctx = ctx_override
+        spec = self.build(*found, ctx_override=self._resolve_ctx(key.file, ctx_override))
         self.manager.start(spec)
         return spec
 
@@ -236,7 +244,9 @@ class Controller(QObject):
         found = self.find(st.spec.key)
         if not found:
             return False
-        return self.manager.is_stale(self.build(*found, ctx_override=self._next_ctx.get(st.spec.key.file)))
+        return self.manager.is_stale(
+            self.build(*found, ctx_override=self._resolve_ctx(st.spec.key.file, self._active_ctx))
+        )
 
     def restart(self) -> None:
         key = self.running_key() or self.last_key
@@ -304,7 +314,9 @@ def status_lines(st: Status) -> tuple[str, str]:
     engine = get_engine(st.spec.engine).label if st.spec else ""
     version = " ".join(x for x in (engine, version) if x)
     ctx = f"{launch.ctx_label(st.n_ctx)} context" if st.n_ctx else ""
-    details = ", ".join(x for x in (ctx, version) if x)
+    vram_text = display_vram(st.vram_bytes, sleeping=st.state is State.SLEEPING)
+    vram = f"{vram_text} VRAM" if vram_text else ""
+    details = ", ".join(x for x in (ctx, version, vram) if x)
     match st.state:
         case State.STOPPED:
             return "Stopped", st.message

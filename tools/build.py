@@ -1,4 +1,4 @@
-"""Builds dist/llama-launcher/llama-launcher.exe (PyInstaller, one folder)."""
+"""Builds dist/llama-launcher/llama-launcher.exe and llama-launcher-cli.exe (PyInstaller, one folder)."""
 
 import ctypes
 import msvcrt
@@ -11,14 +11,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist" / "llama-launcher"
-
-OPTIONS = {
-    "--name": "llama-launcher",
-    "--paths": str(ROOT),
-    "--distpath": str(ROOT / "dist"),
-    "--workpath": str(ROOT / "build"),
-    "--specpath": str(ROOT / "build"),
-}
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 QUIT_WAIT_SECONDS = 30  # quitting stops the model first, which can take up to llama-server's stop timeout
@@ -100,6 +92,65 @@ def make_icon() -> Path:
     return path
 
 
+def write_spec(icon: Path) -> Path:
+    spec_path = ROOT / "build" / "llama-launcher.spec"
+    spec_path.parent.mkdir(exist_ok=True)
+    spec = f"""# -*- mode: python ; coding: utf-8 -*-
+
+gui_a = Analysis(
+    [{str(ROOT / "tools" / "entry.py")!r}],
+    pathex=[{str(ROOT)!r}],
+)
+gui_pyz = PYZ(gui_a.pure)
+gui_exe = EXE(
+    gui_pyz,
+    gui_a.scripts,
+    [],
+    exclude_binaries=True,
+    name="llama-launcher",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=False,
+    icon={str(icon)!r},
+)
+
+cli_a = Analysis(
+    [{str(ROOT / "tools" / "cli_entry.py")!r}],
+    pathex=[{str(ROOT)!r}],
+)
+cli_pyz = PYZ(cli_a.pure)
+cli_exe = EXE(
+    cli_pyz,
+    cli_a.scripts,
+    [],
+    exclude_binaries=True,
+    name="llama-launcher-cli",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=True,
+    icon={str(icon)!r},
+)
+
+coll = COLLECT(
+    gui_exe,
+    gui_a.binaries,
+    gui_a.datas,
+    cli_exe,
+    cli_a.binaries,
+    cli_a.datas,
+    strip=False,
+    upx=True,
+    name="llama-launcher",
+)
+"""
+    spec_path.write_text(spec, encoding="utf-8")
+    return spec_path
+
+
 def main() -> int:
     running = running_from(DIST)
     if running:
@@ -108,12 +159,22 @@ def main() -> int:
         if not quit_if_confirmed():
             print("Quit it from the tray menu, then build again.", file=sys.stderr)
             return 1
-    argv = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir"]
-    for flag, value in {**OPTIONS, "--icon": str(make_icon())}.items():
-        argv += [flag, value]
-    argv.append(str(ROOT / "tools" / "entry.py"))
+    spec_path = write_spec(make_icon())
+    argv = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--distpath",
+        str(ROOT / "dist"),
+        "--workpath",
+        str(ROOT / "build"),
+        str(spec_path),
+    ]
     subprocess.run(argv, check=True)
     print(DIST / "llama-launcher.exe")
+    print(DIST / "llama-launcher-cli.exe")
     return 0
 
 

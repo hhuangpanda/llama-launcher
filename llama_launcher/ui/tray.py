@@ -33,6 +33,75 @@ from llama_launcher.ui.widgets import open_path
 DOT_GAP = 8  # between the header's state dot and its text
 HEADER_PX = 500  # minimum text width of the header; the menu is at least this wide
 HEADER_MARGIN = 11  # left/right padding of the header text, close to the menu items' text inset
+TOOLTIP_LIMIT = 127  # Windows NOTIFYICONDATA.szTip max length (excluding null terminator)
+
+
+def _utf16_len(text: str) -> int:
+    """Length in UTF-16 code units (what Windows NOTIFYICONDATAW.szTip[128] counts)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _trim_tail(text: str, budget: int) -> str:
+    """Keep the trailing characters of text (preserving the profile name after '/') within budget UTF-16 units."""
+    if _utf16_len(text) <= budget:
+        return text
+    if budget <= 1:
+        return "…"[:budget]
+    # Walk backwards from the end so we never split a surrogate pair and always keep the tail.
+    used = 1  # for leading "…"
+    start = len(text)
+    while start > 0:
+        ch_len = _utf16_len(text[start - 1])
+        if used + ch_len > budget:
+            break
+        used += ch_len
+        start -= 1
+    return "…" + text[start:].lstrip()
+
+
+def format_tooltip(st: Status, port: int) -> str:
+    """Build a compact tray hover tooltip within Windows' 127 UTF-16 code-unit limit.
+
+    Drops the app name when a model is active, uses an emoji for Running/Sleeping, and trims the
+    front of long model titles so the profile name after '/' and the port line stay intact.
+    """
+    first, second = status_lines(st)
+    title = st.spec.title if st.spec else ""
+    prefix = ""
+    if st.state is State.RUNNING and title:
+        prefix = "🟢 (idle) " if st.busy is False else "🟢 "
+    elif st.state is State.SLEEPING and title:
+        prefix = "💤 "
+    elif st.state is State.STARTING and title:
+        prefix = "🟡 Starting "
+    elif st.state is State.FAILED and title:
+        prefix = "🔴 Failed "
+    elif st.state is State.STOPPED:
+        parts = ["llama-launcher", *(x for x in (first, second) if x), f"port {port}"]
+        text = "\n".join(parts)
+        return text if _utf16_len(text) <= TOOLTIP_LIMIT else text[: TOOLTIP_LIMIT - 1] + "…"
+    else:
+        parts = [*(x for x in (first, second) if x), f"port {port}"]
+        text = "\n".join(parts)
+        return text if _utf16_len(text) <= TOOLTIP_LIMIT else text[: TOOLTIP_LIMIT - 1] + "…"
+
+    rest = [*(x for x in (second,) if x), f"port {port}"]
+    fixed_len = _utf16_len(prefix) + sum(1 + _utf16_len(x) for x in rest)
+    title_budget = TOOLTIP_LIMIT - fixed_len
+    shown_title = _trim_tail(title, title_budget) if title_budget >= 8 else title
+    text = "\n".join([prefix + shown_title, *rest])
+    if _utf16_len(text) <= TOOLTIP_LIMIT:
+        return text
+    # Fallback if even the details/error line itself is very long.
+    used = 0
+    end = 0
+    for i, ch in enumerate(text):
+        ch_len = _utf16_len(ch)
+        if used + ch_len > TOOLTIP_LIMIT - 1:
+            break
+        used += ch_len
+        end = i + 1
+    return text[:end] + "…"
 
 
 class StickyMenu(QMenu):
@@ -262,8 +331,7 @@ class Tray(QObject):
 
     def on_status(self, st: Status) -> None:
         self.icon.setIcon(state_icon(st.state))
-        lines = [x for x in status_lines(st) if x]
-        self.icon.setToolTip("\n".join(["llama-launcher", *lines, f"port {self.c.settings.port}"])[:127])
+        self.icon.setToolTip(format_tooltip(st, self.c.settings.port))
         if st.state is State.FAILED:
             self.notify("Model failed to start", st.message.splitlines()[0] if st.message else "", error=True)
         elif st.state is State.EXTERNAL and not self._ids_only_change(st):

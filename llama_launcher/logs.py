@@ -77,3 +77,44 @@ class LogTail:
             return reset, ""
         self._pos += end
         return reset, data[start:end].decode("utf-8", "replace").replace("\r\n", "\n")
+
+    def read_tail(self, lines: int) -> str | None:
+        """Read up to the last `lines` lines and set the cursor to EOF for subsequent read() calls.
+        Returns None when the file cannot be opened."""
+        try:
+            with open(self.path, "rb") as f:
+                st = os.fstat(f.fileno())
+                self._ino = st.st_ino
+                self._pos = st.st_size
+                if lines <= 0:
+                    return ""
+                text = _read_last_lines(f, st.st_size, lines)
+        except OSError:
+            return None
+        return text
+
+
+def _read_last_lines(f, size: int, n: int) -> str:
+    chunk_size = 64 * 1024
+    pos = size
+    buf = b""
+    while pos > 0 and buf.count(b"\n") <= n:
+        step = min(chunk_size, pos)
+        pos -= step
+        f.seek(pos)
+        buf = f.read(step) + buf
+    selected = buf.decode("utf-8", "replace").replace("\r\n", "\n").splitlines()[-n:]
+    return ("\n".join(selected) + "\n") if selected else ""
+
+
+def tail_lines(path: Path, n: int) -> list[str]:
+    """Return up to the last n lines of path, reading backwards in chunks."""
+    if n <= 0:
+        return []
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            text = _read_last_lines(f, st.st_size, n)
+    except OSError:
+        return []
+    return text.splitlines()

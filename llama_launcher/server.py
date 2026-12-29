@@ -23,9 +23,15 @@ from llama_launcher.engines import get_engine
 from llama_launcher.launch import LaunchSpec, Level, connect_host, listen_hosts
 from llama_launcher.logs import rotate
 from llama_launcher.server_flags import METRICS
+from llama_launcher.vram import process_vram
 from llama_launcher.winjob import job
 
 log = logging.getLogger("llama_launcher.server")
+
+VRAM_SLEEP_MIN_PEAK = 2 * 1024**3  # 2 GiB: ignore CPU-only runs
+VRAM_SLEEP_DROP_RATIO = 0.25  # <= 25% of peak -> sleeping (unloaded)
+VRAM_WAKE_RATIO = 0.75  # >= 75% of peak -> running (reloaded)
+VRAM_CHANGE_BYTES = 64 * 1024**2  # 64 MiB: skip UI refresh for tiny fluctuations below the 0.1 GB display precision
 
 
 class State(Enum):
@@ -48,6 +54,8 @@ class Status:
     external_ids: list[str] = field(default_factory=list)
     n_ctx: int | None = None  # context per request, as the running server reports it
     busy: bool | None = None  # None: unknown (server started without --metrics)
+    vram_bytes: int | None = None  # dedicated GPU memory used by the server process
+    gen: int = 0
 
     @property
     def active(self) -> bool:
@@ -106,6 +114,15 @@ def _connects(host: str, port: int) -> bool:
         return False
 
 
+def external_models(host: str, port: int, key: str = "") -> list[str]:
+    """Model IDs advertised by an external OpenAI-compatible server on host:port."""
+    try:
+        data = http_json(f"http://{host}:{port}/v1/models", key)[1]
+        return [m.get("id", "?") for m in data.get("data", [])]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def _clear_dir(d: Path) -> None:
     d.mkdir(parents=True, exist_ok=True)
     for p in d.iterdir():
@@ -125,6 +142,7 @@ class ServerManager:
         poll: float = 1.0,
         idle_poll: float = 15.0,
         stop_timeout: float = 15,
+        vram_reader: Callable[[int], int | None] | None = None,
     ):
         self.logs_dir = Path(logs_dir)
         self.cwd_dir = Path(cwd_dir)
@@ -133,6 +151,7 @@ class ServerManager:
         self.poll = poll
         self.idle_poll = idle_poll
         self.stop_timeout = stop_timeout
+        self._vram_reader = vram_reader
         self._lock = threading.RLock()
         self._status = Status()
         self._proc: subprocess.Popen | None = None
@@ -150,11 +169,16 @@ class ServerManager:
         with self._lock:
             return replace(self._status)
 
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._gen
+
     def _set(self, gen: int | None = None, **kw) -> bool:
         with self._lock:
             if gen is not None and gen != self._gen:
                 return False
-            self._status = replace(self._status, **kw)
+            self._status = replace(self._status, gen=self._gen, **kw)
             st = replace(self._status)
         log.info("state %s %s", st.state.value, st.message.splitlines()[0] if st.message else "")
         if self.on_change:
@@ -231,6 +255,7 @@ class ServerManager:
             external_ids=[],
             n_ctx=None,
             busy=None,
+            vram_bytes=None,
         )
         try:
             with open(self.server_log, "ab") as fh:
@@ -267,8 +292,9 @@ class ServerManager:
                 return
             try:
                 if http_json(f"{spec.base_url}{get_engine(spec.engine).health_path}", timeout=1)[0] == 200:
-                    self._set(gen, state=State.RUNNING, message="")
-                    self._monitor(gen, spec, proc)
+                    vram = self._read_vram(proc.pid)
+                    self._set(gen, state=State.RUNNING, message="", vram_bytes=vram)
+                    self._monitor(gen, spec, proc, initial_vram=vram)
                     return
             except (OSError, ValueError):
                 pass
@@ -291,14 +317,29 @@ class ServerManager:
         engine = get_engine(spec.engine)
         failure = errors.classify(code, errors.tail(self.server_log), engine.server_label)
         _clear_dir(self.cwd_dir)
-        self._set(gen, state=State.FAILED, pid=None, message=failure.message)
+        self._set(gen, state=State.FAILED, pid=None, vram_bytes=None, message=failure.message)
 
-    def _monitor(self, gen: int, spec: LaunchSpec, proc: subprocess.Popen) -> None:
+    def _read_vram(self, pid: int) -> int | None:
+        if self._vram_reader is not None:
+            return self._vram_reader(pid)
+        return process_vram({pid, *job().pids()})
+
+    def _vram_changed(self, vram: int) -> bool:
+        prev = self.status.vram_bytes
+        if prev is None:
+            return True
+        if (vram == 0) != (prev == 0):
+            return True
+        return abs(vram - prev) >= VRAM_CHANGE_BYTES
+
+    def _monitor(self, gen: int, spec: LaunchSpec, proc: subprocess.Popen, initial_vram: int | None = None) -> None:
         engine = get_engine(spec.engine)
         key = spec.api_key
         metrics = engine.supports_metrics and METRICS in spec.argv
         props = engine.supports_props
         next_props = 0.0
+        peak_vram = initial_vram or 0
+        next_vram = time.monotonic() + self.idle_poll if initial_vram is not None else 0.0
         while gen == self._gen:
             if proc.poll() is not None:
                 if gen == self._gen:
@@ -319,12 +360,31 @@ class ServerManager:
                     if sleeping and spec.idle_mode == IdleMode.STOP:
                         self._stop_proc("idle")
                         self._set(
-                            gen, state=State.STOPPED, pid=None, message=f"stopped after {spec.idle_seconds}s idle"
+                            gen,
+                            state=State.STOPPED,
+                            pid=None,
+                            vram_bytes=None,
+                            message=f"stopped after {spec.idle_seconds}s idle",
                         )
                         return
                     want = State.SLEEPING if sleeping else State.RUNNING
                     if self.status.state != want:
                         self._set(gen, state=want)
+            if now >= next_vram:
+                next_vram = now + self.idle_poll
+                vram = self._read_vram(proc.pid)
+                if vram is not None:
+                    peak_vram = max(peak_vram, vram)
+                    st_state = self.status.state
+                    if not props and spec.idle_mode != IdleMode.OFF and peak_vram >= VRAM_SLEEP_MIN_PEAK:
+                        if st_state is State.RUNNING and vram <= peak_vram * VRAM_SLEEP_DROP_RATIO:
+                            self._set(gen, state=State.SLEEPING, vram_bytes=vram)
+                        elif st_state is State.SLEEPING and vram >= peak_vram * VRAM_WAKE_RATIO:
+                            self._set(gen, state=State.RUNNING, vram_bytes=vram)
+                        elif self._vram_changed(vram):
+                            self._set(gen, vram_bytes=vram)
+                    elif self._vram_changed(vram):
+                        self._set(gen, vram_bytes=vram)
             if metrics and self.status.state is State.RUNNING:
                 try:
                     busy = busy_from_metrics(http_text(f"{spec.base_url}/metrics", key))
@@ -369,7 +429,7 @@ class ServerManager:
         self._stop_proc(reason)
         if worker and worker is not threading.current_thread():
             worker.join(self.stop_timeout + 5)
-        self._set(state=State.STOPPED, pid=None, message="")
+        self._set(state=State.STOPPED, pid=None, vram_bytes=None, message="")
 
     def shutdown(self) -> None:
         self._watch_stop.set()
@@ -377,11 +437,7 @@ class ServerManager:
 
     # ---- external server watch ----
     def _external_ids(self, host: str, port: int, key: str) -> list[str]:
-        try:
-            data = http_json(f"http://{host}:{port}/v1/models", key)[1]
-            return [m.get("id", "?") for m in data.get("data", [])]
-        except (OSError, ValueError, AttributeError):
-            return []
+        return external_models(host, port, key)
 
     def check_port(self, host: str, port: int, key: str = "") -> None:
         """STOPPED <-> EXTERNAL, based on whether something else holds the port."""
