@@ -798,4 +798,26 @@ def test_failed_save_reports_error_and_keeps_changes(env, monkeypatch):
     assert not w.dirty and not w.windowTitle().endswith("*")
     c.config.load()
     assert c.config.settings.port == new_port
+
+
+# U16 + U17
+def test_general_tab_version_and_profile_name_slash_rejected(env):
+    from llama_launcher import __version__
+
+    app, c, *_ = env
+    w = app.open_settings()
+    assert f"v{__version__}" in w.general_tab.version_label.text()
+
+    w.tabs.setCurrentWidget(w.profiles_tab)
+    top = next(
+        w.profiles_tab.tree.topLevelItem(i)
+        for i in range(w.profiles_tab.tree.topLevelItemCount())
+        if w.profiles_tab.tree.topLevelItem(i).text(0).startswith("Qwen3.8-27B-Swift")
+    )
+    w.profiles_tab.tree.setCurrentItem(top.child(0))
+    w.profiles_tab.editor.name.setText("bad/name")
+    problems = w.profiles_tab.name_problems()
+    assert any("cannot contain '/'" in p for p in problems)
+    w.dirty = False
+    w.close()
     w.close()

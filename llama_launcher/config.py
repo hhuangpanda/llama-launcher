@@ -374,6 +374,9 @@ def parse_profiles(doc, where="profiles.toml", problems: list[str] | None = None
             if "name" in bad or not prof.name or entry.profile(prof.name):
                 problems.append(f"{pw}: profile name invalid or used twice; skipped")
                 continue
+            if "/" in prof.name:
+                problems.append(f"{pw}: profile name '{prof.name}' cannot contain '/'; skipped")
+                continue
             for i, item in enumerate(prof.env):
                 if not isinstance(item, str) or "=" not in item or not item.partition("=")[0]:
                     bad["env"] = f"{pw}: env[{i}] must be KEY=VALUE"

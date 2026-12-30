@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
+from PySide6.QtWidgets import QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
-from llama_launcher import paths
+from llama_launcher import __version__, paths
 from llama_launcher.launch import listen_hosts
 from llama_launcher.ui.log_view import show_log
 from llama_launcher.ui.tabs.base import SettingsTab
@@ -16,7 +16,9 @@ class GeneralTab(SettingsTab):
 
     def __init__(self, owner):
         super().__init__(owner)
-        f = QFormLayout(self)
+        root = QVBoxLayout(self)
+        f = QFormLayout()
+        root.addLayout(f)
         self.port = WheelSpinBox(minimum=1, maximum=65535)
         self.listen = WheelComboBox()
         self.listen.setEditable(True)
@@ -45,6 +47,10 @@ class GeneralTab(SettingsTab):
         live_row.addWidget(live_btn)
         live_row.addStretch()
         f.addRow("", live_row)
+        root.addStretch(1)
+        self.version_label = QLabel(f"llama-launcher v{__version__}")
+        self.version_label.setStyleSheet("color: gray;")
+        root.addWidget(self.version_label)
         self.port.valueChanged.connect(lambda v: self._set("port", v))
         self.listen.currentTextChanged.connect(self._listen_changed)
         self.api_key.textChanged.connect(lambda v: self._set("api_key", v.strip()))

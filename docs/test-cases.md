@@ -144,6 +144,31 @@ GGUF fixtures are tiny header-only files written by a test helper.
 | U14 | profile editor Speculative row | Draft lists only Auto (dflash drafts), Off (no draft) and the draft's own type; picking a value moves `--spec-type` out of profile args; Auto with an n-gram type becomes the explicit draft type |
 | U13 | View server log (Settings or tray Logs submenu) | one window per file, follows appended lines, freed on close |
 | U15 | engine icons | tray profile starts show the engine's emoji next to the start/restart icon; Runtimes engine cells show the same emoji before the engine name |
+| U16 | app version in General tab and CLI | General tab displays `llama-launcher v<version>`; `llama-launcher-cli --version` prints the matching version |
+| U17 | `/` disallowed in profile names | Settings editor blocks saving a profile name containing `/`; `profiles.toml` load skips it with a problem note |
+
+### CLI + IPC (unit + UI)
+
+| id | case | expect |
+|---|---|---|
+| CLI1 | context size shorthand parsing (`parse_ctx`) | accepts integers and `k`/`m` suffixes; rejects 0, negative, decimals, unknown units |
+| CLI2 | profile target resolution (`resolve_profile`) | resolves `<model>/<profile>`, `<model>` (exact/prefix/substring), or unique `<profile>`; errors clearly on ambiguous/missing/unknown targets |
+| CLI3 | CLI startup stays Qt-free | importing `llama_launcher.cli` never imports `PySide6` |
+| CLI4 | offline `status`, `profiles`, `stop`, and `logs` | works when tray is not running: reports stopped or external port holder, refuses to stop external server, lists profiles, reads `server.log`/`server.prev.log`/`app.log` |
+| CLI5 | `start` and `open` auto-launch the tray | launches tray detached when not running and waits until the named pipe is ready |
+| CLI6 | live CLI <-> tray equivalence (`profiles`, `status`, `start`, `restart`, `stop`) | `start` with one-shot `--ctx` leaves tray picker untouched and isn't stale; `start` on an already-running profile is a no-op; `restart` reloads and applies saved config/new `--ctx`; `stop` verifies optional target and updates tray |
+| CLI7 | `start` `--timeout`, `--no-wait`, and invalid timeouts | timeout returns exit code 2 while model keeps loading; `--no-wait` returns 0 with `starting` status; non-positive/non-finite `--timeout` rejected with exit code 1 |
+| CLI8 | CLI external port detection & protection | `status` reports external server, `stop` and `start` refuse to interfere |
+| CLI9 | `open`, `quit`, and `logs -f` streaming | `open` shows Settings; `quit` cleanly exits real tray subprocess; `logs -f` streams appended lines live |
+
+### VRAM + tray tooltip (unit)
+
+| id | case | expect |
+|---|---|---|
+| V1 | `format_vram` and VRAM display in tray/CLI | formats MB/GB; hides sub-1 MiB while running (CPU-only), still shows `0 MB` when sleeping, omitted when stopped |
+| V2 | tray hover tooltip compaction | fits within Windows' 127 UTF-16 code-unit limit; uses state emojis and trims long model titles from the front so profile name and port stay intact |
+| V3 | VRAM-based sleep/wake and peak reset (engines without `/props`) | drops to `<=25%` of `>=2 GiB` peak -> `SLEEPING`; wakes at `>=75%`; switching models resets peak VRAM |
+| V4 | VRAM under 2 GiB peak | never triggers VRAM-based sleep |
 
 ### Real (opt-in, `pytest -m real`)
 
@@ -174,3 +199,5 @@ GGUF fixtures are tiny header-only files written by a test helper.
 | settings window (bug 3) | U1, U2, U10 |
 | quit a running instance (build script) | U11 |
 | flags picked up on restart (bug 4) | P7, P8 |
+| companion CLI (`llama-launcher-cli`) | CLI1-CLI9, U16, U17 |
+| per-server VRAM display & VRAM sleep detection | V1-V4 |
