@@ -1,16 +1,18 @@
 [project]
 name = "llama-launcher"
 version = "0.5.0"
-description = "Windows tray app to manage and launch local GGUF models with llama-server, using per-model profiles and your own llama.cpp builds"
+description = "Windows tray app and CLI to manage and launch local LLM models with inference engines like llama.cpp or Basalt, using per-model profiles and your own engine builds"
 requires-python = ">=3.13"
 readme = "README.md"
 authors = [{ name = "hhuangpanda" }]
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["llama.cpp", "llama-server", "gguf", "llm", "tray", "windows"]
+keywords = ["llama.cpp", "llama-server", "basalt", "rustingstrata", "gguf", "llm", "local-llm", "tray", "cli", "windows"]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Environment :: Console",
     "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3 :: Only",
