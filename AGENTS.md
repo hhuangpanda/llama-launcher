@@ -41,8 +41,12 @@ Add notes with `gh release edit`; all notes must be bullets under a `Changed`, `
 | `config.py` | settings/profiles TOML via tomlkit, comment-preserving saves |
 | `launch.py` | profile -> argv/env + pre-launch validation (pure) |
 | `server.py` | one llama-server process: start, readiness, sleep/idle, stop, port watch |
+| `vram.py` | per-process dedicated GPU VRAM reader via Windows PDH counters |
 | `errors.py` | failure classification from exit code + server.log tail |
 | `cmdimport.py` | profiles from llama-server command lines (dry run by default) |
+| `ipc.py` | pure-Python Windows named-pipe IPC (inter-process communication) client, payload types, and profile resolver (no Qt) |
+| `rpc.py` | tray-side JSON-RPC dispatcher over `InstanceServer` |
+| `cli.py` | `llama-launcher-cli` terminal entry point and offline fallbacks |
 | `controller.py` | Qt glue; `ui/` holds tray, settings window, profile editor |
 | `ui/tabs/` | one module per settings tab; `SettingsTab` edits the window's working copies |
 

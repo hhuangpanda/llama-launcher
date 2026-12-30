@@ -7,11 +7,11 @@ with per-profile launch settings and your own engine builds.
 
 Download `llama-launcher-<version>-win64.zip` from [Releases](https://github.com/hhuangpanda/llama-launcher/releases),
 extract it to a folder that will stay put (e.g. `%LOCALAPPDATA%\Programs\llama-launcher`)
-and run `llama-launcher.exe`.
+and run `llama-launcher.exe` (or `llama-launcher-cli.exe` from a terminal).
 To update, quit the app and replace the folder; settings are kept elsewhere.
 The exe isn't code-signed, so Windows SmartScreen asks once: More info > Run anyway.
 
-Or with pip: `pip install llama-launcher`, then run `llama-launcher`.
+Or with pip: `pip install llama-launcher`, then run `llama-launcher` or `llama-launcher-cli`.
 
 ## Requirements
 
@@ -78,6 +78,26 @@ Settings, profiles and logs live in `%LOCALAPPDATA%\llama-launcher\`
   basalt `unload` passes `--idle-unload`, rustingstrata `unload` passes `--auto-unload`.
   On b10519 and later llama.cpp also gets `--metrics`,
   so the tray can show "Running (idle)" when no request is in progress.
+  Per-server dedicated VRAM is shown in the tray and CLI; for basalt and rustingstrata,
+  sleep/reload state is detected from VRAM dropping and rising back.
+
+## CLI
+
+`llama-launcher-cli` (also `llama-launcher-cli.exe` in the Windows zip) controls and inspects the running tray app
+from the terminal:
+
+```powershell
+llama-launcher-cli profiles             # list available model/profile targets
+llama-launcher-cli status               # current state, context, VRAM, URL, PID
+llama-launcher-cli start <target>       # start a profile (no-op if already running; auto-launches tray)
+llama-launcher-cli restart [target]     # restart the running or specified profile
+llama-launcher-cli stop [target]        # stop the running server
+llama-launcher-cli logs [-f] [--app]    # tail or stream server.log (or app.log)
+llama-launcher-cli open                 # start the tray app, or open Settings if already running
+llama-launcher-cli quit                 # quit the tray app and stop any running model
+```
+
+Run `llama-launcher-cli --help` or `llama-launcher-cli <command> --help` for flags.
 
 ## Files
 

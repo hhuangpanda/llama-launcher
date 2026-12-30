@@ -8,11 +8,12 @@ import pytest
 from conftest import FIXTURES
 from helpers import free_port
 
-from llama_launcher import cli, ipc, launch
+from llama_launcher import __version__, cli, ipc, launch
 from llama_launcher.config import Config, LlamaGlobalOptions, LlamaOptions, ModelEntry, Profile, RuntimeEntry
 from llama_launcher.logs import LogTail, prev_path, tail_lines
 
 
+# CLI1
 def test_parse_ctx():
     assert ipc.parse_ctx("32768") == 32768
     assert ipc.parse_ctx("32k") == 32768
@@ -24,6 +25,7 @@ def test_parse_ctx():
             ipc.parse_ctx(bad)
 
 
+# CLI2
 def test_resolve_profile(tmp_path):
     llm = gb.llm_folder(tmp_path / "LLM")
     swift = str(llm / "Qwen3.8-27B-Swift-1.5-ajgazin-Orca-MTP-RCO-IQ3_XXS.gguf")
@@ -79,7 +81,24 @@ def test_resolve_profile(tmp_path):
     with pytest.raises(ValueError, match="no model or profile"):
         ipc.resolve_profile(rows, "does-not-exist")
 
+    # Missing model with same prefix does not make an existing model ambiguous
+    m_missing = ModelEntry(str(llm / "qwen-old.gguf"), profiles=[Profile("p1")])
+    m_exists = ModelEntry(swift, profiles=[Profile("default_profile"), Profile("fast")])
+    mixed = [launch.ModelRow(m_missing, False, False), launch.ModelRow(m_exists, False, True)]
+    row, prof = ipc.resolve_profile(mixed, "qwen")
+    assert row.model.file == swift and prof.name == "default_profile"
 
+    # matches_running allows stopping by model name even when default_profile exists and another profile runs
+    rk = launch.ProfileKey.of(m_exists, m_exists.profiles[1])
+    assert ipc.matches_running(launch.stem(swift), mixed, rk)
+    assert not ipc.matches_running("default_profile", mixed, rk)
+    assert not ipc.matches_running(f"{launch.stem(swift)}/default_profile", mixed, rk)
+    # Also works if the running profile was renamed/removed in config
+    renamed = [launch.ModelRow(ModelEntry(swift, profiles=[Profile("other")]), False, True)]
+    assert ipc.matches_running(f"{launch.stem(swift)}/fast", renamed, rk)
+
+
+# L7
 def test_tail_lines_and_read_tail(tmp_path):
     log = tmp_path / "server.log"
     # Exceed the 64 KiB backward chunk size to test multi-chunk reading.
@@ -105,6 +124,7 @@ def test_tail_lines_and_read_tail(tmp_path):
     assert lt.read() == (True, "# new run\nhello\n")
 
 
+# CLI3
 def test_cli_does_not_import_pyside6():
     """Keep CLI startup fast (~30ms) and avoid pulling Qt into llama-launcher-cli.exe."""
     code = "import sys, llama_launcher.cli; assert not any(m.startswith('PySide6') for m in sys.modules)"
@@ -112,6 +132,7 @@ def test_cli_does_not_import_pyside6():
     assert res.returncode == 0, res.stderr
 
 
+# CLI4
 def test_offline_status_profiles_and_logs(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     monkeypatch.setenv("LLAMA_LAUNCHER_HOME", str(home))
@@ -171,7 +192,51 @@ def test_offline_status_profiles_and_logs(tmp_path, monkeypatch, capsys):
     assert cli.main(["--pipe", pipe, "logs", "--prev"]) == 0
     assert capsys.readouterr().out == "prev-1\nprev-2\n"
 
+    # --app reads app.log / app.prev.log
+    app_log = log_dir / "app.log"
+    app_log.write_text("app-1\napp-2\n", encoding="utf-8")
+    prev_path(app_log).write_text("app-prev\n", encoding="utf-8")
+    assert cli.main(["--pipe", pipe, "logs", "--app"]) == 0
+    assert capsys.readouterr().out == "app-1\napp-2\n"
+    assert cli.main(["--pipe", pipe, "logs", "--app", "--prev"]) == 0
+    assert capsys.readouterr().out == "app-prev\n"
 
+    # Offline status surfaces config parse errors instead of falling back to defaults
+    (home / "settings.toml").write_text('port = "bad"\n', encoding="utf-8")
+    assert cli.main(["--pipe", pipe, "status"]) == 1
+    assert "config error:" in capsys.readouterr().err
+
+
+# CLI7
+@pytest.mark.parametrize("bad", ["0", "-5", "inf", "nan"])
+def test_start_rejects_invalid_timeout(bad, capsys):
+    assert cli.main(["start", "demo", "--timeout", bad]) == 1
+    assert "--timeout must be a positive finite number" in capsys.readouterr().err
+
+
+# U16
+def test_cli_version_flag(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    assert __version__ in capsys.readouterr().out
+
+
+# U17
+def test_config_skips_profile_name_with_slash(tmp_path):
+    cfg = Config(tmp_path / "settings.toml", tmp_path / "profiles.toml")
+    cfg.load()
+    cfg.profiles_path.write_text(
+        'schema = 2\n[[models]]\nfile = "C:\\\\m.gguf"\n[[models.profiles]]\nname = "bad/name"\n'
+        '[[models.profiles]]\nname = "good"\n',
+        encoding="utf-8",
+    )
+    cfg.load()
+    assert [p.name for p in cfg.models[0].profiles] == ["good"]
+    assert any("cannot contain '/'" in p for p in cfg.problems)
+
+
+# CLI5
 def test_start_auto_launches_tray(monkeypatch, capsys):
     launched = []
     running = {"up": False}

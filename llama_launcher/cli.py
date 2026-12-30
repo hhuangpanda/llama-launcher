@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from llama_launcher import catalog, ipc, launch, paths
+from llama_launcher import __version__, catalog, ipc, launch, paths
 from llama_launcher.config import Config, ConfigError, Settings
 from llama_launcher.engines import get_engine
 from llama_launcher.ipc import ProfileInfo, StatusInfo
@@ -21,7 +22,7 @@ from llama_launcher.vram import display_vram
 
 DEFAULT_START_TIMEOUT = 30.0
 TRAY_LAUNCH_TIMEOUT = 10.0
-QUIT_WAIT_TIMEOUT = 10.0
+QUIT_WAIT_TIMEOUT = 15.0
 DEFAULT_LOG_LINES = 100
 
 
@@ -84,8 +85,8 @@ def _load_settings_offline() -> Settings:
     cfg = Config(paths.settings_file(), paths.profiles_file())
     try:
         cfg.load()
-    except ConfigError:
-        pass
+    except ConfigError as e:
+        raise RuntimeError(f"config error: {e}") from e
     return cfg.settings
 
 
@@ -281,7 +282,11 @@ def cmd_status(args: argparse.Namespace) -> int:
             return 1
         st = StatusInfo.from_dict(reply["status"])
     except ipc.ServerNotRunningError:
-        st = _offline_status()
+        try:
+            st = _offline_status()
+        except RuntimeError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
     except ipc.IPCError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -293,37 +298,26 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_start(args: argparse.Namespace) -> int:
+def _parse_launch_flags(args: argparse.Namespace) -> tuple[int | None, bool, float] | None:
     ctx: int | None = None
     if args.ctx is not None:
         try:
             ctx = ipc.parse_ctx(args.ctx)
         except ValueError as e:
             print(f"Error: {e}", file=sys.stderr)
-            return 1
-
-    try:
-        ensure_tray_running(pipe=args.pipe, quiet=args.json)
-    except RuntimeError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-
+            return None
     wait = not args.no_wait
-    timeout = max(0.0, float(args.timeout))
-    req = {
-        "cmd": "start",
-        "target": args.target,
-        "ctx": ctx,
-        "wait": wait,
-        "timeout": timeout,
-    }
-    ipc_timeout = (timeout + 15.0) if wait else 15.0
-    try:
-        reply = ipc.request(req, name=args.pipe, timeout=ipc_timeout)
-    except ipc.IPCError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
+    timeout = float(args.timeout)
+    if not math.isfinite(timeout) or timeout <= 0:
+        print(
+            "Error: --timeout must be a positive finite number (use --no-wait to return immediately)",
+            file=sys.stderr,
+        )
+        return None
+    return ctx, wait, timeout
 
+
+def _print_launch_reply(reply: dict, args: argparse.Namespace, timeout: float, fallback_target: str) -> int:
     if args.json:
         _print_json(reply)
         if not reply.get("ok"):
@@ -337,21 +331,93 @@ def cmd_start(args: argparse.Namespace) -> int:
             print(f"Server log: {st.log_path}", file=sys.stderr)
         return 1
     if reply.get("timed_out"):
-        title = st.profile.title if st.profile else args.target
+        title = st.profile.title if st.profile else fallback_target
         print(
             f"Still starting {title} after {timeout:g}s (loading in background). "
             "Check 'llama-launcher-cli status' or 'llama-launcher-cli logs -f'."
         )
         return 2
+    if reply.get("already_running"):
+        if args.ctx is not None:
+            print("Already running (use 'llama-launcher-cli restart' to apply a new --ctx).")
+        else:
+            print("Already running.")
     print(_format_status(st))
     return 0
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    parsed = _parse_launch_flags(args)
+    if parsed is None:
+        return 1
+    ctx, wait, timeout = parsed
+
+    try:
+        ensure_tray_running(pipe=args.pipe, quiet=args.json)
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    req = {
+        "cmd": "start",
+        "target": args.target,
+        "ctx": ctx,
+        "wait": wait,
+        "timeout": timeout,
+    }
+    ipc_timeout = (timeout + 15.0) if wait else 15.0
+    try:
+        reply = ipc.request(req, name=args.pipe, timeout=ipc_timeout)
+    except ipc.IPCError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return _print_launch_reply(reply, args, timeout, args.target)
+
+
+def cmd_restart(args: argparse.Namespace) -> int:
+    parsed = _parse_launch_flags(args)
+    if parsed is None:
+        return 1
+    ctx, wait, timeout = parsed
+
+    if args.target:
+        try:
+            ensure_tray_running(pipe=args.pipe, quiet=args.json)
+        except RuntimeError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
+
+    req = {
+        "cmd": "restart",
+        "target": args.target,
+        "ctx": ctx,
+        "wait": wait,
+        "timeout": timeout,
+    }
+    ipc_timeout = (timeout + 15.0) if wait else 15.0
+    try:
+        reply = ipc.request(req, name=args.pipe, timeout=ipc_timeout)
+    except ipc.ServerNotRunningError:
+        print(
+            "Error: llama-launcher is not running (specify a profile to start it).",
+            file=sys.stderr,
+        )
+        return 1
+    except ipc.IPCError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return _print_launch_reply(reply, args, timeout, args.target or "current profile")
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
     try:
         reply = ipc.request({"cmd": "stop", "target": args.target}, name=args.pipe, timeout=30.0)
     except ipc.ServerNotRunningError:
-        st = _offline_status()
+        try:
+            st = _offline_status()
+        except RuntimeError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
         if args.json:
             _print_json({"ok": st.state != "external", "status": st.to_dict()})
         if st.state == "external":
@@ -384,7 +450,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
-    base = paths.logs_dir() / "server.log"
+    base = paths.logs_dir() / ("app.log" if args.app else "server.log")
     path = prev_path(base) if args.prev else base
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -399,7 +465,7 @@ def cmd_logs(args: argparse.Namespace) -> int:
             print("Error: --lines must be >= 0", file=sys.stderr)
             return 1
         if not path.is_file():
-            print(f"No server log found at {path}.", file=sys.stderr)
+            print(f"No log found at {path}.", file=sys.stderr)
             return 1
         lines = tail_lines(path, n)
         if lines:
@@ -504,6 +570,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="llama-launcher-cli",
         description="Control and inspect llama-launcher from the terminal.",
     )
+    p.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--pipe", default=None, help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -515,45 +582,70 @@ def build_parser() -> argparse.ArgumentParser:
     sp_status.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
     sp_status.set_defaults(func=cmd_status)
 
+    def _add_launch_options(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument(
+            "--ctx",
+            default=None,
+            help="One-shot context size override for this launch (e.g. 32768 or 32k).",
+        )
+        sp.add_argument(
+            "--no-wait",
+            action="store_true",
+            help="Return immediately after starting instead of waiting for the server to become ready.",
+        )
+        sp.add_argument(
+            "--timeout",
+            type=float,
+            default=DEFAULT_START_TIMEOUT,
+            help=f"Seconds to wait for the server to become ready (default: {int(DEFAULT_START_TIMEOUT)}).",
+        )
+        sp.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+
     sp_start = sub.add_parser(
         "start",
-        help="Start a profile (launches llama-launcher first if it is not running).",
+        help="Start a profile (no-op if already running; launches llama-launcher first if not running).",
     )
     sp_start.add_argument("target", help="Profile to start (<model>, <model>/<profile>, or unique profile name).")
-    sp_start.add_argument(
-        "--ctx",
-        default=None,
-        help="One-shot context size override for this launch (e.g. 32768 or 32k).",
-    )
-    sp_start.add_argument(
-        "--no-wait",
-        action="store_true",
-        help="Return immediately after starting instead of waiting for the server to become ready.",
-    )
-    sp_start.add_argument(
-        "--timeout",
-        type=float,
-        default=DEFAULT_START_TIMEOUT,
-        help=f"Seconds to wait for the server to become ready (default: {int(DEFAULT_START_TIMEOUT)}).",
-    )
-    sp_start.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    _add_launch_options(sp_start)
     sp_start.set_defaults(func=cmd_start)
+
+    sp_restart = sub.add_parser(
+        "restart",
+        help="Restart the running (or specified) profile, applying any config changes.",
+    )
+    sp_restart.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Optional profile to restart (defaults to the currently running or last started profile).",
+    )
+    _add_launch_options(sp_restart)
+    sp_restart.set_defaults(func=cmd_restart)
 
     sp_stop = sub.add_parser("stop", help="Stop the currently running profile.")
     sp_stop.add_argument("target", nargs="?", default=None, help="Optional profile to verify before stopping.")
     sp_stop.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
     sp_stop.set_defaults(func=cmd_stop)
 
-    sp_logs = sub.add_parser("logs", help="Show or stream the server log.")
+    sp_logs = sub.add_parser("logs", help="Show or stream the server log (or app log with --app).")
     sp_logs.add_argument(
         "-n",
         "--lines",
         type=int,
         default=None,
-        help=f"Show the last N lines (default: {DEFAULT_LOG_LINES} without -f).",
+        help=(
+            f"Show the last N lines (default: {DEFAULT_LOG_LINES}; "
+            "with -f, streams up to 256 KiB of recent output first unless -n is set)."
+        ),
     )
-    sp_logs.add_argument("-f", "--follow", action="store_true", help="Stream new log lines continuously.")
-    sp_logs.add_argument("--prev", action="store_true", help="Read server.prev.log instead of server.log.")
+    sp_logs.add_argument(
+        "-f",
+        "--follow",
+        action="store_true",
+        help="Stream new log lines continuously (shows up to 256 KiB of recent output first unless -n is set).",
+    )
+    sp_logs.add_argument("--prev", action="store_true", help="Read the previous rotated log (*.prev.log).")
+    sp_logs.add_argument("--app", action="store_true", help="Read app.log instead of server.log.")
     sp_logs.set_defaults(func=cmd_logs)
 
     sp_open = sub.add_parser(

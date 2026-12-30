@@ -7,6 +7,7 @@ import json
 import os
 from collections.abc import Callable
 
+import shiboken6
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
@@ -64,7 +65,7 @@ class Responder:
             return
         self._sent = True
         self._on_cancel.clear()
-        if self._sock.state() == QLocalSocket.ConnectedState:
+        if shiboken6.isValid(self._sock) and self._sock.state() == QLocalSocket.ConnectedState:
             raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
             self._sock.write(raw)
             self._sock.flush()
@@ -101,7 +102,8 @@ class InstanceServer(QObject):
 
     def _cleanup(self, sock: QLocalSocket) -> None:
         self._buffers.pop(sock, None)
-        sock.deleteLater()
+        if shiboken6.isValid(sock):
+            sock.deleteLater()
 
     def _read(self, sock: QLocalSocket) -> None:
         buf = self._buffers.get(sock)

@@ -96,10 +96,14 @@ def write_spec(icon: Path) -> Path:
     spec_path = ROOT / "build" / "llama-launcher.spec"
     spec_path.parent.mkdir(exist_ok=True)
     spec = f"""# -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import copy_metadata
+
+_meta = [({str(ROOT / "pyproject.toml")!r}, "."), *copy_metadata("llama-launcher")]
 
 gui_a = Analysis(
     [{str(ROOT / "tools" / "entry.py")!r}],
     pathex=[{str(ROOT)!r}],
+    datas=_meta,
 )
 gui_pyz = PYZ(gui_a.pure)
 gui_exe = EXE(
@@ -119,6 +123,7 @@ gui_exe = EXE(
 cli_a = Analysis(
     [{str(ROOT / "tools" / "cli_entry.py")!r}],
     pathex=[{str(ROOT)!r}],
+    datas=_meta,
 )
 cli_pyz = PYZ(cli_a.pure)
 cli_exe = EXE(

@@ -187,8 +187,11 @@ class Controller(QObject):
         return self._next_ctx.get(paths.norm(model_file))
 
     def set_next_ctx(self, model_file: str, ctx: int | None) -> None:
-        self._next_ctx[paths.norm(model_file)] = ctx
-        self._active_ctx = _USE_PICKED
+        key = paths.norm(model_file)
+        self._next_ctx[key] = ctx
+        rk = self.running_key()
+        if rk is None or rk.file == key:
+            self._active_ctx = _USE_PICKED
 
     def start_ctx(self, model: ModelEntry, profile: Profile, use_picked: bool = True) -> tuple[int, CtxSource]:
         """Context a start of this profile asks for, and where it comes from."""

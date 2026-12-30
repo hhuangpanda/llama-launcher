@@ -14,6 +14,7 @@ GIB = 1024**3
 MIB = 1024**2
 
 
+# V1
 def test_format_vram():
     assert format_vram(0) == "0 MB"
     assert format_vram(180 * MIB) == "180 MB"
@@ -22,6 +23,7 @@ def test_format_vram():
     assert format_vram(int(21.4 * GIB)) == "21.4 GB"
 
 
+# V1
 def test_vram_display_in_tray_and_cli(tmp_path):
     sp = replace(spec(tmp_path), engine="basalt", version=VersionInfo("v0.11.0", None, ""))
 
@@ -71,6 +73,7 @@ def test_vram_display_in_tray_and_cli(tmp_path):
     assert "VRAM:" not in out_stopped
 
 
+# V2
 def test_tray_tooltip_keeps_profile_tail_and_port(tmp_path):
     from llama_launcher.ui.tray import TOOLTIP_LIMIT, _utf16_len, format_tooltip
 
@@ -111,6 +114,7 @@ def test_tray_tooltip_keeps_profile_tail_and_port(tmp_path):
     assert tip_sleep.splitlines()[0].startswith("💤 ") and "0 MB VRAM" in tip_sleep
 
 
+# V3
 def test_vram_sleep_wake_and_peak_reset(tmp_path):
     current_vram = {"val": 20 * GIB}
     mgr = ServerManager(
@@ -164,6 +168,7 @@ def test_vram_sleep_wake_and_peak_reset(tmp_path):
         mgr.shutdown()
 
 
+# V4
 def test_vram_under_2gb_peak_never_triggers_sleep(tmp_path):
     current_vram = {"val": 1 * GIB}  # below 2 GiB threshold
     mgr = ServerManager(

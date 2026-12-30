@@ -52,6 +52,8 @@ def cli_env(tmp_path, qtbot, monkeypatch):
     if app.window:
         app.window.dirty = False
         app.window.close()
+        app.window.deleteLater()
+        qtbot.wait(0)
     c.shutdown()
     app.tray.icon.hide()
 
@@ -73,6 +75,7 @@ def run_cli(qtbot, pipe: str, home: Path, *args: str, timeout: int = 20000) -> t
     return proc.returncode, out, err
 
 
+# CLI6
 def test_cli_profiles_status_start_stop_and_tray_equivalence(cli_env, qtbot):
     app, c, home, llm, swift = cli_env
     pipe = app.instance.name
@@ -97,6 +100,9 @@ def test_cli_profiles_status_start_stop_and_tray_equivalence(cli_env, qtbot):
     assert "32768" in c.manager.status.spec.argv
     assert c.next_ctx(swift) == 65536  # tray picker untouched
     assert not c.is_stale()  # one-shot override shouldn't immediately show 'Restart to apply changes'
+    other = str(llm / "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf")
+    c.set_next_ctx(other, 16384)
+    assert not c.is_stale()  # picking context for a different model must not mark the running model stale
     assert "Running" in out and "llama.cpp b11860" in out
 
     # profiles marks the running profile with *
@@ -104,9 +110,18 @@ def test_cli_profiles_status_start_stop_and_tray_equivalence(cli_env, qtbot):
     assert code == 0, err
     assert any(line.startswith("* ") and "swift-orca" in line for line in out.splitlines())
 
-    # 3. Start again WITHOUT --ctx: must use profile default (102400), NOT 32k or tray's 64k
+    # 2b. Start on an already-running profile is a no-op (keeps the same PID and doesn't reload)
+    pid_before = c.manager.status.pid
     code, out, err = run_cli(qtbot, pipe, home, "start", "swift-orca")
     assert code == 0, err
+    assert "Already running" in out
+    assert c.manager.status.pid == pid_before
+    assert "32768" in c.manager.status.spec.argv
+
+    # 3. Restart WITHOUT --ctx: reloads and uses profile default (102400), NOT 32k or tray's 64k
+    code, out, err = run_cli(qtbot, pipe, home, "restart")
+    assert code == 0, err
+    assert c.manager.status.pid != pid_before
     assert "102400" in c.manager.status.spec.argv
     assert "32768" not in c.manager.status.spec.argv
     assert c.next_ctx(swift) == 65536  # still untouched
@@ -150,6 +165,7 @@ def test_cli_profiles_status_start_stop_and_tray_equivalence(cli_env, qtbot):
     assert c.manager.status.state is State.STOPPED
 
 
+# CLI7
 def test_cli_start_timeout_and_no_wait(cli_env, qtbot):
     app, c, home, llm, swift = cli_env
     pipe = app.instance.name
@@ -163,15 +179,26 @@ def test_cli_start_timeout_and_no_wait(cli_env, qtbot):
     assert "Still starting" in out
     qtbot.waitUntil(lambda: c.manager.status.state is State.RUNNING, timeout=10000)
 
-    # --no-wait returns 0 immediately
+    # --no-wait returns 0 immediately with Starting status for the NEW profile (not the old running one!)
     code, out, err = run_cli(qtbot, pipe, home, "start", "swift-orca", "--no-wait")
     assert code == 0, err
+    assert "Starting " in out and "swift-orca" in out and "mtp" not in out
+    qtbot.waitUntil(
+        lambda: c.manager.status.state is State.RUNNING and c.manager.status.spec.key.name == "swift-orca",
+        timeout=10000,
+    )
+
+    # restart --no-wait also reports Starting for the restarted profile
+    code, out, err = run_cli(qtbot, pipe, home, "restart", "swift-orca", "--no-wait")
+    assert code == 0, err
+    assert "Starting " in out and "swift-orca" in out
     qtbot.waitUntil(
         lambda: c.manager.status.state is State.RUNNING and c.manager.status.spec.key.name == "swift-orca",
         timeout=10000,
     )
 
 
+# CLI8
 def test_cli_external_port_detection_and_protection(cli_env, qtbot):
     app, c, home, llm, swift = cli_env
     pipe = app.instance.name
@@ -197,6 +224,7 @@ def test_cli_external_port_detection_and_protection(cli_env, qtbot):
         srv.close()
 
 
+# CLI9
 def test_cli_open_and_quit(cli_env, qtbot, monkeypatch):
     app, c, home, llm, swift = cli_env
     pipe = app.instance.name

@@ -98,6 +98,8 @@ class ProfilesTab(SettingsTab):
             names = [p.name for p in m.profiles]
             if any(not n for n in names) or len(set(names)) != len(names):
                 out.append(f"{stem(m.file)}: profile names must be unique and not empty")
+            if any("/" in n for n in names):
+                out.append(f"{stem(m.file)}: profile names cannot contain '/'")
         return out
 
     def refresh_preview(self) -> None:

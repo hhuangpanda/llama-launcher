@@ -298,14 +298,18 @@ def _match_rows_exact(rows: list[ModelRow], query: str) -> list[ModelRow]:
 
 
 def _match_rows(rows: list[ModelRow], query: str) -> list[ModelRow]:
-    exact = _match_rows_exact(rows, query)
-    if exact:
-        return exact
     ql = query.strip().lower()
-    prefix = [r for r in rows if stem(r.model.file).lower().startswith(ql)]
-    if prefix:
-        return prefix
-    return [r for r in rows if ql in stem(r.model.file).lower()]
+    for pool in ([r for r in rows if r.exists], rows):
+        exact = _match_rows_exact(pool, query)
+        if exact:
+            return exact
+        prefix = [r for r in pool if stem(r.model.file).lower().startswith(ql)]
+        if prefix:
+            return prefix
+        sub = [r for r in pool if ql in stem(r.model.file).lower()]
+        if sub:
+            return sub
+    return []
 
 
 def _pick_model_profile(row: ModelRow) -> tuple[ModelRow, Profile]:
@@ -350,8 +354,8 @@ def resolve_profile(rows: list[ModelRow], target: str) -> tuple[ModelRow, Profil
             raise ValueError(f"model file is missing: {row.model.file}")
         return row, prof
 
-    # No '/': 1) exact model stem/filename/path match.
-    exact_models = _match_rows_exact(rows, raw)
+    # No '/': 1) exact model stem/filename/path match (prefer existing models over missing entries).
+    exact_models = _match_rows_exact([r for r in rows if r.exists], raw) or _match_rows_exact(rows, raw)
     if len(exact_models) > 1:
         names = ", ".join(stem(r.model.file) for r in exact_models)
         raise ValueError(f"ambiguous model '{raw}': matches {names}")
@@ -379,14 +383,35 @@ def resolve_profile(rows: list[ModelRow], target: str) -> tuple[ModelRow, Profil
 
 def matches_running(target: str, rows: list[ModelRow], running_key: ProfileKey) -> bool:
     """True when target refers to running_key (by model/profile, model stem, or profile name)."""
+    raw = target.strip()
+    if not raw:
+        return False
+    run_stem = stem(running_key.file).lower()
+    run_prof = running_key.name.lower()
+    if "/" in raw:
+        model_part, profile_part = (part.strip().lower() for part in raw.rsplit("/", 1))
+        if model_part == run_stem and profile_part == run_prof:
+            return True
+    else:
+        rl = raw.lower()
+        # Allow stopping by the running model's stem/query even if that model has a default_profile,
+        # unless target is the exact name of a different profile on that model.
+        matched = _match_rows(rows, raw)
+        if (
+            len(matched) == 1
+            and norm(matched[0].model.file) == running_key.file
+            and not any(p.name.lower() == rl and p.name != running_key.name for p in matched[0].model.profiles)
+        ):
+            return True
+        if rl == run_stem and not any(
+            p.name.lower() == rl and p.name != running_key.name
+            for r in rows
+            if norm(r.model.file) == running_key.file
+            for p in r.model.profiles
+        ):
+            return True
     try:
-        row, prof = resolve_profile(rows, target)
+        row, prof = resolve_profile(rows, raw)
         return ProfileKey.of(row.model, prof) == running_key
     except ValueError:
-        # Also allow stopping by the model stem alone when that model is currently running
-        # (unless target is the exact name of a different profile on that model).
-        matched = _match_rows(rows, target)
-        if len(matched) != 1 or norm(matched[0].model.file) != running_key.file:
-            return False
-        tl = target.strip().lower()
-        return not any(p.name.lower() == tl and p.name != running_key.name for p in matched[0].model.profiles)
+        return False

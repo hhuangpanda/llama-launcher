@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from collections.abc import Callable
 
@@ -237,6 +238,8 @@ class RPCHandler(QObject):
             )
         elif cmd == "start":
             self._handle_start(req, responder)
+        elif cmd == "restart":
+            self._handle_restart(req, responder)
         elif cmd == "stop":
             self._handle_stop(req, responder)
         elif cmd == "open":
@@ -248,32 +251,34 @@ class RPCHandler(QObject):
         else:
             responder.send({"ok": False, "error": f"unknown command: {cmd!r}"})
 
-    def _handle_start(self, req: dict, responder: Responder) -> None:
-        target = req.get("target")
-        if not isinstance(target, str) or not target.strip():
-            responder.send({"ok": False, "error": "missing 'target' profile"})
-            return
+    def _parse_launch_args(self, req: dict, responder: Responder) -> tuple[int | None, bool, float] | None:
         ctx = req.get("ctx")
         if ctx is not None and (not isinstance(ctx, int) or isinstance(ctx, bool) or ctx <= 0):
             responder.send({"ok": False, "error": f"invalid context size: {ctx!r}"})
-            return
+            return None
         wait = bool(req.get("wait", True))
         try:
             timeout = float(req.get("timeout", 15.0))
         except (TypeError, ValueError):
             responder.send({"ok": False, "error": "invalid timeout"})
-            return
+            return None
+        if not math.isfinite(timeout) or (wait and timeout <= 0) or timeout < 0:
+            responder.send({"ok": False, "error": "timeout must be a positive finite number"})
+            return None
+        return ctx, wait, timeout
 
-        self.c.reload_if_changed()
-        try:
-            row, prof = resolve_profile(self.c.rows(), target)
-        except ValueError as e:
-            responder.send({"ok": False, "error": str(e)})
-            return
-
-        spec = self.c.start(ProfileKey.of(row.model, prof), ctx_override=ctx)
+    def _launch_and_wait(
+        self,
+        key: ProfileKey,
+        ctx: int | None,
+        wait: bool,
+        timeout: float,
+        responder: Responder,
+        missing_error: str,
+    ) -> None:
+        spec = self.c.start(key, ctx_override=ctx)
         if spec is None:
-            responder.send({"ok": False, "error": f"profile not found: {target}"})
+            responder.send({"ok": False, "error": missing_error})
             return
         start_gen = self.c.manager.generation
         if not spec.ok:
@@ -282,11 +287,75 @@ class RPCHandler(QObject):
                 {"ok": False, "error": st.message or "validation failed", "status": serialize_status(self.c)}
             )
             return
-        if not wait or timeout <= 0:
-            responder.send({"ok": True, "status": serialize_status(self.c)})
+        if not wait:
+            starting = Status(
+                state=State.STARTING,
+                spec=spec,
+                message="loading model",
+                log_path=str(self.c.manager.server_log),
+                gen=start_gen,
+            )
+            responder.send({"ok": True, "status": serialize_status(self.c, starting)})
             return
         waiter = _StartWaiter(self.c, start_gen, timeout, responder, self._active.discard)
         self._active.add(waiter)
+
+    def _handle_start(self, req: dict, responder: Responder) -> None:
+        target = req.get("target")
+        if not isinstance(target, str) or not target.strip():
+            responder.send({"ok": False, "error": "missing 'target' profile"})
+            return
+        parsed = self._parse_launch_args(req, responder)
+        if parsed is None:
+            return
+        ctx, wait, timeout = parsed
+
+        self.c.reload_if_changed()
+        try:
+            row, prof = resolve_profile(self.c.rows(), target)
+        except ValueError as e:
+            responder.send({"ok": False, "error": str(e)})
+            return
+
+        key = ProfileKey.of(row.model, prof)
+        st = self.c.manager.status
+        if st.active and st.spec is not None and st.spec.key == key:
+            if st.state is State.STARTING and wait:
+                waiter = _StartWaiter(self.c, st.gen, timeout, responder, self._active.discard)
+                self._active.add(waiter)
+                return
+            responder.send({"ok": True, "already_running": True, "status": serialize_status(self.c, st)})
+            return
+
+        self._launch_and_wait(key, ctx, wait, timeout, responder, f"profile not found: {target}")
+
+    def _handle_restart(self, req: dict, responder: Responder) -> None:
+        target = req.get("target")
+        if target is not None and not isinstance(target, str):
+            responder.send({"ok": False, "error": "invalid 'target'"})
+            return
+        parsed = self._parse_launch_args(req, responder)
+        if parsed is None:
+            return
+        ctx, wait, timeout = parsed
+
+        self.c.reload_if_changed()
+        if target and target.strip():
+            try:
+                row, prof = resolve_profile(self.c.rows(), target)
+            except ValueError as e:
+                responder.send({"ok": False, "error": str(e)})
+                return
+            key = ProfileKey.of(row.model, prof)
+            missing_err = f"profile not found: {target}"
+        else:
+            key = self.c.running_key() or self.c.last_key
+            if key is None:
+                responder.send({"ok": False, "error": "no active or previous profile to restart"})
+                return
+            missing_err = f"profile no longer exists: {stem(key.file)}/{key.name}"
+
+        self._launch_and_wait(key, ctx, wait, timeout, responder, missing_err)
 
     def _handle_stop(self, req: dict, responder: Responder) -> None:
         target = req.get("target")

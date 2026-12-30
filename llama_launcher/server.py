@@ -421,15 +421,16 @@ class ServerManager:
     def stop(self, reason: str = "user") -> None:
         with self._lock:
             self._gen += 1
+            gen = self._gen
             worker = self._worker
             st = self._status.state
         if st not in (State.STARTING, State.RUNNING, State.SLEEPING, State.FAILED):
             return
-        self._set(state=State.STOPPING, message="")
+        self._set(gen, state=State.STOPPING, message="")
         self._stop_proc(reason)
         if worker and worker is not threading.current_thread():
             worker.join(self.stop_timeout + 5)
-        self._set(state=State.STOPPED, pid=None, vram_bytes=None, message="")
+        self._set(gen, state=State.STOPPED, pid=None, vram_bytes=None, message="")
 
     def shutdown(self) -> None:
         self._watch_stop.set()
