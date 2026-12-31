@@ -84,11 +84,13 @@ class LlamaGlobalOptions(EngineGlobalOptions):
 @dataclass
 class BasaltGlobalOptions(EngineGlobalOptions):
     idle_mode: str = IdleMode.UNLOAD.value
+    kv: str = ""
 
 
 @dataclass
 class StrataGlobalOptions(EngineGlobalOptions):
     idle_mode: str = IdleMode.UNLOAD.value
+    kv: str = ""
 
 
 GLOBAL_OPTIONS = {
@@ -210,11 +212,13 @@ idle_seconds = 3600
 args = ""
 
 [global.basalt]
+kv = "int8"
 idle_mode = "unload"   # unload | off
 idle_seconds = 3600
 args = ""
 
 [global.rustingstrata]
+kv = "q8"
 idle_mode = "unload"   # unload | off
 idle_seconds = 3600
 args = ""

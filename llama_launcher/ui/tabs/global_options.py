@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QFormLayout, QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QFormLayout, QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget
 
-from llama_launcher.config import CACHE_TYPES, IDLE_MODES
+from llama_launcher.config import IDLE_MODES
 from llama_launcher.engines import ENGINES
 from llama_launcher.ui.tabs.base import SettingsTab
 from llama_launcher.ui.widgets import (
@@ -19,22 +19,28 @@ from llama_launcher.ui.widgets import (
 
 ARGS_PLACEHOLDERS = {
     "llamacpp": "Flags applied to every llama.cpp profile, e.g. --flash-attn on --fit on -t 12",
-    "basalt": "Flags applied to every basalt profile, e.g. --kv nvfp4 --max-running 2",
-    "rustingstrata": "Flags applied to every rustingstrata profile, e.g. --gpu --kv q8 --chunk 4096",
+    "basalt": "Flags applied to every basalt profile, e.g. --max-context 131072 --max-running 2",
+    "rustingstrata": "Flags applied to every rustingstrata profile, e.g. --gpu --ctx 131072 --ram-margin 1024",
 }
 
 
 class EngineGlobalPage(QWidget):
-    """One engine's global block."""
+    """One engine's global block, built from that engine's declared global_options()."""
 
     def __init__(self, tab: GlobalTab, engine_id: str):
         super().__init__()
         self.tab = tab
         self.engine_id = engine_id
         self._loading = False
+        engine = ENGINES[engine_id]
         f = QFormLayout(self)
-        self.cache_k = choice_combo(CACHE_TYPES, blank="(engine default)") if engine_id == "llamacpp" else None
-        self.cache_v = choice_combo(CACHE_TYPES, blank="(engine default)") if engine_id == "llamacpp" else None
+        self.choices: dict[str, QComboBox] = {}
+        for opt in engine.global_options():
+            if opt.kind == "choice" and opt.semantic != "idle_mode":
+                combo = choice_combo(opt.choices, blank="(engine default)")
+                combo.currentIndexChanged.connect(lambda _, key=opt.key, cb=combo: self._set(key, cb.currentData()))
+                f.addRow(opt.label, combo)
+                self.choices[opt.key] = combo
         self.idle = WheelComboBox()
         for mode in IDLE_MODES[engine_id]:
             self.idle.addItem(mode, mode)
@@ -42,11 +48,6 @@ class EngineGlobalPage(QWidget):
         self.args = QPlainTextEdit()
         self.args.setPlaceholderText(ARGS_PLACEHOLDERS.get(engine_id, "Flags applied to every profile"))
         self.info = info_button(self, "When idle", idle_help(engine_id))
-        if self.cache_k is not None:
-            f.addRow("K cache", self.cache_k)
-            f.addRow("V cache", self.cache_v)
-            self.cache_k.currentIndexChanged.connect(lambda _: self._set("cache_type_k", self.cache_k.currentData()))
-            self.cache_v.currentIndexChanged.connect(lambda _: self._set("cache_type_v", self.cache_v.currentData()))
         f.addRow("When idle", with_info(self.idle, self.info))
         f.addRow("Idle after", self.idle_s)
         f.addRow("Global args", self.args)
@@ -62,9 +63,8 @@ class EngineGlobalPage(QWidget):
     def load(self) -> None:
         was, self._loading = self._loading, True
         g = self.tab.owner.settings.global_for(self.engine_id)
-        if self.cache_k is not None:
-            select_data(self.cache_k, getattr(g, "cache_type_k", ""))
-            select_data(self.cache_v, getattr(g, "cache_type_v", ""))
+        for key, combo in self.choices.items():
+            select_data(combo, getattr(g, key, ""))
         select_data(self.idle, g.idle_mode)
         self.idle_s.setValue(max(1, round(g.idle_seconds / 60)))
         self.args.setPlainText(g.args)

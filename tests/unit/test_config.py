@@ -14,7 +14,8 @@ def cfg(tmp_path):
 
 def test_defaults_created(cfg):
     assert cfg.settings.port == 9931 and cfg.settings.global_llamacpp.idle_mode == "sleep"
-    assert cfg.settings.global_basalt.idle_mode == "unload" and cfg.settings.global_rustingstrata.idle_mode == "unload"
+    assert cfg.settings.global_basalt.idle_mode == "unload" and cfg.settings.global_basalt.kv == "int8"
+    assert cfg.settings.global_rustingstrata.idle_mode == "unload" and cfg.settings.global_rustingstrata.kv == "q8"
     assert cfg.settings_path.exists() and cfg.profiles_path.exists()
 
 

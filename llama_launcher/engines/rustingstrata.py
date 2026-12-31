@@ -16,6 +16,7 @@ from llama_launcher.engines.base import (
     build_env,
     check_files,
     effective_idle,
+    field_flags,
     invalid_diags,
     parse_env,
     raw_flags,
@@ -86,9 +87,10 @@ class RustingStrataEngine(Engine):
     env_strip = ("STRATA_API_KEY",)
     reserved = (ADDR, MODEL, API_KEY, *SECRET_FLAGS)
     help_args = None
+    global_fields = ("kv",)
     options = (
         Option("context", "Context size", CTX, "int", "context", minimum=256, step=1024, suffix=" tokens"),
-        Option("kv", "KV cache", KV, "choice", "kv", STRATA_KV_TYPES),
+        Option("kv", "KV cache", KV, "choice", "kv", STRATA_KV_TYPES, inherit=True),
         Option("slots", "Parallel slots", PARALLEL, "int", "slots", minimum=1, maximum=64),
         Option("threads", "CPU threads", THREADS, "int", "threads", minimum=1, maximum=1024),
         Option("mmproj", "mmproj", MMPROJ, "path", "mmproj"),
@@ -127,6 +129,7 @@ class RustingStrataEngine(Engine):
         g = settings.global_rustingstrata
         m = Merger(help_table)
         m.add([Flag(MODEL, model.file, "model"), Flag(ALIAS, alias, "profile")])
+        m.add(field_flags(g, {"kv": KV}, "global"))
         m.add(raw_flags(self, g.args, "global args", help_table, runtime, diags))
         for u in profile.unset:
             if u in self.reserved:

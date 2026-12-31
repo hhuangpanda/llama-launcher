@@ -96,7 +96,8 @@ class SettingsWindow(QWidget):
     def set_entries(self, entries: list[FileEntry]) -> None:
         """A rescan found these files; the profile tree follows them."""
         self.entries = entries
-        self.profiles_tab.load()
+        if not self.loading:
+            self.profiles_tab.load()
 
     def _external_change(self) -> None:
         if not self.dirty:
@@ -153,8 +154,8 @@ class SettingsWindow(QWidget):
                 self.revert()
         e.accept()
 
-    def bring_to_front(self) -> None:
-        if not self.dirty:
+    def bring_to_front(self, refresh: bool = True) -> None:
+        if refresh and not self.dirty:
             self.revert()
         self.showNormal()
         self.raise_()

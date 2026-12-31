@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 from dataclasses import dataclass, field
 
 from llama_launcher.server_flags import HELP, VERSION
@@ -133,6 +134,8 @@ class RuntimeProbe:
 
     def __init__(self):
         self._cache: dict[tuple, RuntimeInfo] = {}
+        self._lock = threading.Lock()
+        self._inflight: dict[tuple, threading.Lock] = {}
         self.runs = 0
 
     def _sig(self, rt: Runtime) -> tuple:
@@ -151,13 +154,23 @@ class RuntimeProbe:
         if problem:
             raise RuntimeError(problem)
         sig = self._sig(rt)
-        if sig not in self._cache:
+        with self._lock:
+            if sig in self._cache:
+                return self._cache[sig]
+            sig_lock = self._inflight.setdefault(sig, threading.Lock())
+        with sig_lock:
+            with self._lock:
+                if sig in self._cache:
+                    return self._cache[sig]
             engine = get_engine(rt.engine)
-            self.runs += 1
             version = engine.parse_version(self._run(rt, *engine.version_args))
             help_table = engine.parse_help(self._run(rt, *engine.help_args)) if engine.help_args else HelpTable()
-            self._cache[sig] = RuntimeInfo(version, help_table)
-        return self._cache[sig]
+            result = RuntimeInfo(version, help_table)
+            with self._lock:
+                self.runs += 1
+                self._cache[sig] = result
+                self._inflight.pop(sig, None)
+            return result
 
     @staticmethod
     def _run(rt: Runtime, *flags: str) -> str:

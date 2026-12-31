@@ -244,7 +244,7 @@ class ProfileInfo:
     runtime_error: str = ""
     ctx: int = 0
     ctx_source: str = "none"
-    ctx_text: str = "model default"
+    ctx_text: str = "engine default"
     exists: bool = True
     implicit: bool = False
     active: bool = False

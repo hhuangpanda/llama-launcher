@@ -62,6 +62,8 @@ class LlamaCPPEngine(Engine):
     model_exts = (".gguf",)
     context_key = "ctx_size"
     context_flags = (CTX_SIZE, "-c")
+    default_ctx_from_model = True
+    default_ctx_hint = "model's trained context; --fit (on by default) lowers it to fit VRAM"
     kv_keys = ("cache_type_k", "cache_type_v")
     mmproj_key = "mmproj"
     supports_props = True

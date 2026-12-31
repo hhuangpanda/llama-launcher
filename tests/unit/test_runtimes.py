@@ -50,3 +50,22 @@ def test_probe_cached_until_exe_changes(tmp_path):
     os.utime(script, ns=(time.time_ns(), time.time_ns() + 10**9))
     probe.info(rt)
     assert probe.runs == 2
+
+
+def test_probe_deduplicates_concurrent_calls(tmp_path):
+    import threading
+
+    script = tmp_path / "slow_fake.py"
+    script.write_text(
+        "import sys, time; time.sleep(0.1); "
+        "print('version: 1.0 (build 9, commit def)' if '--version' in sys.argv else '--ctx-size N   x')"
+    )
+    rt = Runtime("fake", str(tmp_path), command_prefix=[sys.executable, str(script)])
+    probe = RuntimeProbe()
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(probe.info(rt).version.build)) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [9, 9, 9] and probe.runs == 1

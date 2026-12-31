@@ -144,14 +144,41 @@ def test_strata_rejects_basalt_file(tmp_path):
 # schema metadata and version parsing
 def test_engine_schemas_and_versions():
     basalt = get_engine("basalt")
-    assert basalt.option("kv").flag == "--kv" and basalt.option("context").flag == "--max-context"
-    assert [o.key for o in basalt.global_options()] == ["idle_mode", "idle_seconds"]
+    strata = get_engine("rustingstrata")
     llama = get_engine("llamacpp")
+    assert basalt.option("kv").flag == "--kv" and basalt.option("context").flag == "--max-context"
+    assert [o.key for o in basalt.global_options()] == ["kv", "idle_mode", "idle_seconds"]
+    assert [o.key for o in strata.global_options()] == ["kv", "idle_mode", "idle_seconds"]
     assert [o.key for o in llama.global_options()] == ["cache_type_k", "cache_type_v", "idle_mode", "idle_seconds"]
+    assert llama.default_ctx_from_model and not basalt.default_ctx_from_model and not strata.default_ctx_from_model
     assert llama.parse_version("v0.7.3").label() == "unknown build"  # llama parser keeps its own format
     assert basalt.parse_version("v0.7.3").label() == "v0.7.3"
-    assert get_engine("rustingstrata").parse_version("rustingstrata 1.8.2\n").label() == "1.8.2"
+    assert strata.parse_version("rustingstrata 1.8.2\n").label() == "1.8.2"
     assert VersionInfo("x", 11860, "abc").label() == "b11860 (abc)"
+
+
+def test_global_kv_inherited_overridden_and_unset(tmp_path):
+    s = Settings()
+    s.global_basalt.idle_mode = "off"
+    s.global_basalt.kv = "int8"
+    assert value(basalt_build(tmp_path, settings=s), "--kv") == "int8"
+    assert (
+        value(basalt_build(tmp_path, Profile("p", engine="basalt", basalt=BasaltOptions(kv="nvfp4")), s), "--kv")
+        == "nvfp4"
+    )
+    assert value(basalt_build(tmp_path, Profile("p", engine="basalt", unset=["--kv"]), s), "--kv") is None
+
+    s.global_rustingstrata.idle_mode = "off"
+    s.global_rustingstrata.kv = "q8"
+    assert value(strata_build(tmp_path, settings=s), "--kv") == "q8"
+    assert (
+        value(
+            strata_build(tmp_path, Profile("p", engine="rustingstrata", rustingstrata=StrataOptions(kv="turbo4")), s),
+            "--kv",
+        )
+        == "turbo4"
+    )
+    assert value(strata_build(tmp_path, Profile("p", engine="rustingstrata", unset=["--kv"]), s), "--kv") is None
 
 
 def test_one_shot_context_uses_engine_flag(tmp_path):

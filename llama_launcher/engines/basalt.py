@@ -16,6 +16,7 @@ from llama_launcher.engines.base import (
     build_env,
     check_files,
     effective_idle,
+    field_flags,
     invalid_diags,
     parse_env,
     raw_flags,
@@ -99,9 +100,10 @@ class BasaltEngine(Engine):
     env_strip = ()
     reserved = (HOST, PORT, MODEL, API_KEY, API_KEY_FILE)
     help_args = None
+    global_fields = ("kv",)
     options = (
         Option("context", "Context size", MAX_CONTEXT, "int", "context", minimum=256, step=1024, suffix=" tokens"),
-        Option("kv", "KV cache", KV, "choice", "kv", BASALT_KV_TYPES),
+        Option("kv", "KV cache", KV, "choice", "kv", BASALT_KV_TYPES, inherit=True),
         Option("slots", "Parallel slots", MAX_RUNNING, "int", "slots", minimum=1, maximum=64),
         Option("idle_mode", "When idle", kind="choice", semantic="idle_mode", choices=IDLE_MODES["basalt"]),
         Option(
@@ -138,6 +140,7 @@ class BasaltEngine(Engine):
         g = settings.global_basalt
         m = Merger(help_table)
         m.add([Flag(ALIAS, alias, "profile")])
+        m.add(field_flags(g, {"kv": KV}, "global"))
         m.add(raw_flags(self, g.args, "global args", help_table, runtime, diags))
         for u in profile.unset:
             if u in self.reserved:

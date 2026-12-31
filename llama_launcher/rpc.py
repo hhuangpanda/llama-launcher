@@ -29,7 +29,7 @@ log = logging.getLogger("llama_launcher.rpc")
 def _ctx_text(n: int, source: CtxSource) -> str:
     if source is CtxSource.MODEL:
         return f"up to {ctx_label(n)}"
-    return ctx_label(n) if n else "model default"
+    return ctx_label(n) if n else "engine default"
 
 
 def serialize_status(controller: Controller, st: Status | None = None) -> dict:

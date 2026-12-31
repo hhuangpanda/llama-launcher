@@ -103,9 +103,11 @@ class InheritSpin(QWidget):
 
     changed = Signal(int)
 
-    def __init__(self, minimum=1, maximum=10_000_000, step=1, suffix="", scale=1):
+    def __init__(self, minimum=1, maximum=10_000_000, step=1, suffix="", scale=1, empty_text: str = ""):
         super().__init__()
         self.scale = scale
+        self._empty_text = empty_text
+        self._inherited_hint = 0
         self.inherit = QCheckBox("inherit")
         self.spin = WheelSpinBox(minimum=minimum, maximum=maximum, singleStep=step, suffix=suffix)
         lay = QHBoxLayout(self)
@@ -118,9 +120,21 @@ class InheritSpin(QWidget):
         self.inherit.toggled.connect(self._toggled)
         self.spin.valueChanged.connect(lambda _: self.changed.emit(self.value()))
 
+    def _apply_display(self, inheriting: bool, shown: int) -> None:
+        if inheriting and not shown and self._empty_text:
+            self.spin.setSpecialValueText(self._empty_text)
+            self.spin.setValue(self.spin.minimum())
+        else:
+            self.spin.setSpecialValueText("")
+            if shown:
+                self.spin.setValue(max(self.spin.minimum(), round(shown / self.scale)))
+
     def _toggled(self, on: bool) -> None:
         self.spin.setEnabled(not on)
-        self.note.setVisible(on)
+        self.note.setVisible(on and bool(self.note.text()))
+        self.spin.blockSignals(True)
+        self._apply_display(on, self._inherited_hint if on else 0)
+        self.spin.blockSignals(False)
         self.changed.emit(self.value())
 
     def value(self) -> int:
@@ -128,11 +142,19 @@ class InheritSpin(QWidget):
 
     def set_value(self, stored: int, inherited_hint: int = 0, note: str = "") -> None:
         """stored 0 means inherit; the disabled box then shows inherited_hint (stored units) and note."""
+        self._inherited_hint = inherited_hint
         self.note.setText(note)
         self.note.setVisible(stored == 0 and bool(note))
         self.blockSignals(True)
+        self.spin.blockSignals(True)
         shown = stored or inherited_hint
-        self.spin.setValue(max(self.spin.minimum(), round(shown / self.scale)) if shown else self.spin.minimum())
+        if stored == 0 and not inherited_hint and self._empty_text:
+            self.spin.setSpecialValueText(self._empty_text)
+            self.spin.setValue(self.spin.minimum())
+        else:
+            self.spin.setSpecialValueText("")
+            self.spin.setValue(max(self.spin.minimum(), round(shown / self.scale)) if shown else self.spin.minimum())
         self.inherit.setChecked(stored == 0)
         self.spin.setEnabled(stored != 0)
+        self.spin.blockSignals(False)
         self.blockSignals(False)

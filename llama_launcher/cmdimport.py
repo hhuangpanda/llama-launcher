@@ -471,7 +471,7 @@ def _build_engine_profile(p: _Parsed, s: Settings, rt: RuntimeEntry) -> Profile:
             if not value.lstrip("-").isdigit():
                 continue
             setattr(opts, option.key, int(value))
-        else:
+        elif not (option.inherit and value == getattr(g, option.key, "")):
             setattr(opts, option.key, value)
         skip.add(p.canonical(option.flags[0]))
     if engine.idle_flag:
@@ -487,13 +487,16 @@ def _build_engine_profile(p: _Parsed, s: Settings, rt: RuntimeEntry) -> Profile:
     covered = {k for k, v in global_flags.items() if k in p.values and p.values[k] == v}
     skip |= covered
     rest = [f for f in p.flags if p.canonical(f.flag) not in skip]
+    inherited_global = {
+        p.canonical(opt.flags[0]) for opt in engine.global_options() if opt.flags and getattr(g, opt.key, "")
+    }
     alias = p.get(ALIAS) or ""
     prof = Profile(
         name=p.entry.name,
         engine=engine_id,
         alias="" if alias == launch.stem(p.model) else alias,
         args=join_flags(rest),
-        unset=sorted(k for k in global_flags if k not in p.values),
+        unset=sorted(k for k in (set(global_flags) | inherited_global) if k not in p.values),
         env=_env_list(p.entry.env),
         runtime="" if rt.name == s.default_runtimes.get(engine_id) else rt.name,
     )

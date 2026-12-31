@@ -177,17 +177,20 @@ def _offline_ctx(settings: Settings, cache: catalog.InfoCache, model, prof) -> t
     g = launch.global_ctx(prof.engine, settings.global_for(prof.engine).args)
     if g:
         return g, "global"
-    try:
-        n = cache.get(model.file).context_length or 0
-    except Exception:
-        n = 0
-    return n, ("model" if n else "none")
+    if engine.default_ctx_from_model:
+        try:
+            n = cache.get(model.file).context_length or 0
+        except Exception:
+            n = 0
+        if n:
+            return n, "model"
+    return 0, "none"
 
 
 def _format_ctx_text(n: int, source: str) -> str:
     if source == "model":
         return f"up to {launch.ctx_label(n)}"
-    return launch.ctx_label(n) if n else "model default"
+    return launch.ctx_label(n) if n else "engine default"
 
 
 # ---- formatting ----
@@ -238,7 +241,7 @@ def _format_profiles(items: list[ProfileInfo]) -> str:
             eng = f"{item.engine_label or item.engine} ({item.runtime_error})"
         else:
             eng = " ".join(p for p in (item.engine_label or item.engine, item.version) if p)
-        rows.append((mark, target, eng, item.ctx_text or "model default"))
+        rows.append((mark, target, eng, item.ctx_text or "engine default"))
     w_id = max(len("PROFILE"), *(len(r[1]) for r in rows))
     w_eng = max(len("ENGINE"), *(len(r[2]) for r in rows))
     out = [f"  {'PROFILE':<{w_id}}  {'ENGINE':<{w_eng}}  CONTEXT"]

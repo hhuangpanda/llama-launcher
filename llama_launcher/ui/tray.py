@@ -251,7 +251,7 @@ class ModelMenu:
         n, source = self.c.start_ctx(self.row.model, profile, use_picked)
         if source is CtxSource.MODEL:
             return f"up to {ctx_label(n)}"
-        return ctx_label(n) if n else "model default"
+        return ctx_label(n) if n else "engine default"
 
     def _default_ctx_text(self) -> str:
         profiles = self.row.model.profiles

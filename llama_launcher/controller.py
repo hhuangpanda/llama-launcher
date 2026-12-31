@@ -159,6 +159,14 @@ class Controller(QObject):
         except RuntimeError as e:
             return rt, None, str(e)
 
+    def warm_probes(self) -> None:
+        """Pre-populate the runtime version/help cache so opening Settings doesn't stall on subprocess probes."""
+        for entry in list(self.settings.runtimes):
+            try:
+                self.probe.info(self.runtime_factory(entry))
+            except RuntimeError:
+                pass
+
     def build(
         self, model: ModelEntry, profile: Profile, settings: Settings | None = None, ctx_override: int | None = None
     ) -> LaunchSpec:
@@ -205,8 +213,11 @@ class Controller(QObject):
         g = launch.global_ctx(profile.engine, self.settings.global_for(profile.engine).args)
         if g:
             return g, CtxSource.GLOBAL
-        n = self.model_ctx(model)
-        return n, CtxSource.MODEL if n else CtxSource.NONE
+        if engine.default_ctx_from_model:
+            n = self.model_ctx(model)
+            if n:
+                return n, CtxSource.MODEL
+        return 0, CtxSource.NONE
 
     def model_ctx(self, model: ModelEntry) -> int:
         """The model's trained context, 0 if unknown."""

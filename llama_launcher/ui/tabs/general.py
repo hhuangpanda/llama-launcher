@@ -59,9 +59,10 @@ class GeneralTab(SettingsTab):
     def _set(self, attr: str, value) -> None:
         self.set_field(self.owner.settings, attr, value)
 
-    def _listen_changed(self, text: str) -> None:
+    def _listen_changed(self, text: str, ts: set[str] | None = None) -> None:
         value = text.replace(" ", "")
-        ts = set(tailscale_ipv4())
+        if ts is None:
+            ts = set(tailscale_ipv4())
         hosts = set(listen_hosts(value))
         if "0.0.0.0" in hosts:
             hint = "All networks: this PC, LAN" + (" and Tailscale" if ts else "")
@@ -78,13 +79,14 @@ class GeneralTab(SettingsTab):
     def load(self) -> None:
         s = self.owner.settings
         self.port.setValue(s.port)
+        ts = tailscale_ipv4()  # re-read on every open: Tailscale may have connected since
         self.listen.blockSignals(True)
         self.listen.clear()
         self.listen.addItems(["127.0.0.1", "0.0.0.0"])
-        for ip in tailscale_ipv4():  # re-read on every open: Tailscale may have connected since
+        for ip in ts:
             self.listen.addItems([ip, f"127.0.0.1,{ip}"])
-        self.listen.blockSignals(False)
         self.listen.setCurrentText(s.listen)
-        self._listen_changed(self.listen.currentText())
+        self.listen.blockSignals(False)
+        self._listen_changed(self.listen.currentText(), ts=set(ts))
         self.api_key.setText(s.api_key)
         self.startup.setChecked(s.launch_at_startup)

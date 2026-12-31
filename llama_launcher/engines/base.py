@@ -105,6 +105,8 @@ class Engine:
     global_fields: tuple[str, ...] = ()  # option keys also present in [global.<engine>]
     context_key: str = "ctx_size"
     context_flags: tuple[str, ...] = ()
+    default_ctx_from_model: bool = False  # True when omitting the context flag uses the model's trained context
+    default_ctx_hint: str = "engine default"  # hint when context is inherited and not in global args
     kv_keys: tuple[str, ...] = ()
     mmproj_key: str | None = None
     uses_key_file: bool = False

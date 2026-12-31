@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
@@ -49,9 +50,10 @@ class App:
         self._toast.popup()
 
     def open_settings(self):
-        if self.window is None:
+        created = self.window is None
+        if created:
             self.window = self._window_cls(self.c)
-        self.window.bring_to_front()
+        self.window.bring_to_front(refresh=not created)
         return self.window
 
     def quit(self) -> None:
@@ -78,6 +80,8 @@ def main() -> int:
     controller = Controller()
     a = App(controller)
     a.tray.show()
+    if controller.settings.runtimes:
+        threading.Thread(target=controller.warm_probes, daemon=True, name="runtime-probe").start()
     if not controller.settings.runtimes or not controller.settings.model_folders:
         a.open_settings()
     else:

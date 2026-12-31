@@ -23,10 +23,8 @@ from PySide6.QtWidgets import (
 from llama_launcher import catalog, paths
 from llama_launcher.args import ArgError, drop_flag, flag_value, format_argv, tokenize
 from llama_launcher.config import (
-    BASALT_KV_TYPES,
     CACHE_TYPES,
     IDLE_MODES,
-    STRATA_KV_TYPES,
     ModelEntry,
     Profile,
     Settings,
@@ -55,7 +53,6 @@ SPEC_HELP = (
     "<b>N-gram</b> needs no draft. Choosing either replaces a --spec-type in this profile's args; "
     "Auto also drops one from global args."
 )
-KV_CHOICES = {"basalt": BASALT_KV_TYPES, "rustingstrata": STRATA_KV_TYPES}
 
 
 class SidecarPicker(QWidget):
@@ -138,7 +135,7 @@ class ProfileEditor(QWidget):
             self.engine.addItem(eng.label, eid)
         self.runtime = WheelComboBox()
         self.lora = SidecarPicker("LoRA adapter")
-        self.ctx = InheritSpin(minimum=256, maximum=4_194_304, step=1024, suffix=" tokens")
+        self.ctx = InheritSpin(minimum=256, maximum=4_194_304, step=1024, suffix=" tokens", empty_text="—")
         self.ctk = choice_combo(CACHE_TYPES, blank=INHERIT)
         self.ctv = choice_combo(CACHE_TYPES, blank=INHERIT)
         kv_box = self._kv_box = QWidget()
@@ -149,8 +146,8 @@ class ProfileEditor(QWidget):
         kl.addWidget(QLabel("V"))
         kl.addWidget(self.ctv, 1)
         self.kv = WheelComboBox()
-        self.slots = InheritSpin(minimum=1, maximum=1024)
-        self.threads = InheritSpin(minimum=1, maximum=1024)
+        self.slots = InheritSpin(minimum=1, maximum=1024, empty_text="—")
+        self.threads = InheritSpin(minimum=1, maximum=1024, empty_text="—")
         self.idle_mode = WheelComboBox()
         self.idle_seconds = InheritSpin(minimum=1, maximum=7 * 1440, suffix=" min", scale=60)
         self.idle_info = info_button(self, "When idle", IDLE_HELP)
@@ -330,24 +327,23 @@ class ProfileEditor(QWidget):
         self.runtime.blockSignals(False)
         # context
         glob_ctx = global_ctx(engine_id, g.args)
-        model_ctx = self._entry.info.context_length if self._entry and self._entry.info else 0
-        ctx_hint = (
-            "model's trained context; --fit (on by default) lowers it to fit VRAM"
-            if engine_id == "llamacpp"
-            else "model's trained context"
+        model_ctx = (
+            self._entry.info.context_length if engine.default_ctx_from_model and self._entry and self._entry.info else 0
         )
         ctx_val = getattr(opts, engine.context_key)
         if glob_ctx:
             self.ctx.set_value(ctx_val, glob_ctx, "from global args")
         else:
-            self.ctx.set_value(ctx_val, model_ctx or 0, ctx_hint)
+            self.ctx.set_value(ctx_val, model_ctx or 0, engine.default_ctx_hint)
         self._select(self.ctk, self.profile.llamacpp.cache_type_k)
         self._select(self.ctv, self.profile.llamacpp.cache_type_v)
+        kv_opt = engine.option("kv")
         self.kv.blockSignals(True)
         self.kv.clear()
-        self.kv.addItem("(default)", "")
-        for value in KV_CHOICES.get(engine_id, ()):
-            self.kv.addItem(value, value)
+        self.kv.addItem(INHERIT, "")
+        if kv_opt:
+            for value in kv_opt.choices:
+                self.kv.addItem(value, value)
         self._select(self.kv, getattr(opts, "kv", ""))
         self.kv.blockSignals(False)
         self.slots.set_value(getattr(opts, "slots", 0), 0, "")

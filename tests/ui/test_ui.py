@@ -403,20 +403,24 @@ def test_global_tab_has_engine_subtabs(env):
     w.tabs.setCurrentWidget(gtab)
     assert [gtab.tabs.tabText(i) for i in range(gtab.tabs.count())] == ["llama.cpp", "Basalt", "RustingStrata"]
     llama, basalt, strata = (gtab.pages[e] for e in ("llamacpp", "basalt", "rustingstrata"))
-    assert llama.cache_k is not None and llama.cache_k.isVisibleTo(w)
-    assert basalt.cache_k is None and strata.cache_k is None
+    assert list(llama.choices) == ["cache_type_k", "cache_type_v"] and llama.choices["cache_type_k"].isVisibleTo(w)
+    assert list(basalt.choices) == ["kv"] and basalt.choices["kv"].currentData() == "int8"
+    assert list(strata.choices) == ["kv"] and strata.choices["kv"].currentData() == "q8"
     assert [llama.idle.itemData(i) for i in range(llama.idle.count())] == ["sleep", "stop", "off"]
     assert [basalt.idle.itemData(i) for i in range(basalt.idle.count())] == ["unload", "off"]
     gtab.tabs.setCurrentIndex(1)
     assert basalt.args.isVisible() and not llama.args.isVisible()
-    basalt.args.setPlainText("--kv nvfp4 --max-running 2")
+    basalt.choices["kv"].setCurrentIndex(basalt.choices["kv"].findData("nvfp4"))
+    basalt.args.setPlainText("--max-running 2")
     basalt.idle_s.setValue(30)
-    assert w.settings.global_basalt.args == "--kv nvfp4 --max-running 2"
+    assert w.settings.global_basalt.kv == "nvfp4"
+    assert w.settings.global_basalt.args == "--max-running 2"
     assert w.settings.global_basalt.idle_seconds == 1800
     assert w.settings.global_llamacpp.args == "--flash-attn on"  # untouched
     w.save()
     c.config.load()
-    assert c.config.settings.global_basalt.args == "--kv nvfp4 --max-running 2"
+    assert c.config.settings.global_basalt.kv == "nvfp4"
+    assert c.config.settings.global_basalt.args == "--max-running 2"
     assert c.config.settings.global_llamacpp.args == "--flash-attn on"
 
 
@@ -464,7 +468,8 @@ def test_profile_editor_engine_switch_filters_runtime_and_fields(env):
     assert ed.profile.engine == "rustingstrata"
     assert [ed.runtime.itemData(i) for i in range(ed.runtime.count())] == ["", "strata"]
     assert not ed.lora.isVisibleTo(ed) and not ed.draft.isVisibleTo(ed) and ed.threads.isVisibleTo(ed)
-    assert ed.ctx.spin.value() == 0 or ed.ctx.inherit.isChecked()
+    assert ed.ctx.inherit.isChecked() and ed.ctx.spin.text() == "—" and ed.ctx.note.text() == "engine default"
+    assert ed.kv.itemText(0) == "(inherit)" and "--kv q8" in ed.preview.toPlainText()
     ed.ctx.inherit.setChecked(False)
     ed.ctx.spin.setValue(65536)
     assert ed.profile.rustingstrata.context == 65536 and "--ctx 65536" in ed.preview.toPlainText()
@@ -499,6 +504,8 @@ def test_basalt_model_scanned_and_previewed(env):
     assert [ed.runtime.itemData(i) for i in range(ed.runtime.count())] == ["", "bs"]
     assert not ed.lora.isVisibleTo(ed) and not ed.draft.isVisibleTo(ed) and not ed.mmproj.isVisibleTo(ed)
     assert [ed.kv.itemData(i) for i in range(ed.kv.count())][:3] == ["", "fp16", "int8"]
+    assert ed.kv.itemText(0) == "(inherit)" and "--kv int8" in ed.preview.toPlainText()
+    assert ed.ctx.inherit.isChecked() and ed.ctx.spin.text() == "—" and ed.ctx.note.text() == "engine default"
     ed.kv.setCurrentIndex(ed.kv.findData("nvfp4"))
     ed.ctx.inherit.setChecked(False)
     ed.ctx.spin.setValue(32768)
@@ -572,8 +579,8 @@ def test_engine_icons_in_tray_and_runtimes(env):
     c.config.models[0].profiles[1].engine = "basalt"
     app.tray.rebuild()
     sub = actions(app.tray.menu)["Qwen3.8-27B-Swift-1.5-ajgazin-Orca-MTP-RCO-IQ3_XXS"]
-    assert sub["profile:swift-orca"].text().startswith(f"{get_engine('rustingstrata').emoji} Start ")
-    assert sub["profile:mtp"].text().startswith(f"{get_engine('basalt').emoji} Start ")
+    assert sub["profile:swift-orca"].text() == f"{get_engine('rustingstrata').emoji} Start swift-orca (engine default)"
+    assert sub["profile:mtp"].text() == f"{get_engine('basalt').emoji} Start mtp (engine default)"
     model_menu = next(a for a in app.tray.menu.actions() if a.menu() and a.text().startswith("Qwen3.8-27B-Swift"))
     assert model_menu.icon().isNull()
     w = app.open_settings()
@@ -820,4 +827,37 @@ def test_general_tab_version_and_profile_name_slash_rejected(env):
     assert any("cannot contain '/'" in p for p in problems)
     w.dirty = False
     w.close()
+
+
+def test_open_settings_avoids_redundant_work_and_uses_warmed_probes(env, monkeypatch):
+    from llama_launcher import catalog
+    from llama_launcher.ui.tabs import general
+    from llama_launcher.ui.tabs.profiles import ProfilesTab
+
+    app, c, *_ = env
+    c.warm_probes()
+    assert c.probe.runs == 1
+
+    counts = {"scan": 0, "profiles_load": 0, "ts": 0}
+    real_scan, real_load, real_ts = catalog.scan, ProfilesTab.load, general.tailscale_ipv4
+
+    def count_scan(*a, **k):
+        counts["scan"] += 1
+        return real_scan(*a, **k)
+
+    def count_load(self, *a, **k):
+        counts["profiles_load"] += 1
+        return real_load(self, *a, **k)
+
+    def count_ts():
+        counts["ts"] += 1
+        return real_ts()
+
+    monkeypatch.setattr(catalog, "scan", count_scan)
+    monkeypatch.setattr(ProfilesTab, "load", count_load)
+    monkeypatch.setattr(general, "tailscale_ipv4", count_ts)
+
+    w = app.open_settings()
+    assert counts == {"scan": 1, "profiles_load": 1, "ts": 1}
+    assert c.probe.runs == 1  # reused warmed probe cache
     w.close()
